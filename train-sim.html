@@ -1,0 +1,2447 @@
+<!DOCTYPE html>
+<html lang="he">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1.0,maximum-scale=1.0,user-scalable=no">
+<title>נהג רכבת</title>
+<style>
+*{margin:0;padding:0;box-sizing:border-box;}
+html,body{height:100%;overflow:hidden;background:#0a0a0a;font-family:'Segoe UI',Arial,sans-serif;}
+body{display:flex;flex-direction:column;}
+
+/* ── canvas wrapper: scales canvas to fit screen width ── */
+#game-wrap{position:relative;width:100%;flex:0 0 auto;}
+canvas{display:block;width:100%;height:auto;}
+
+/* ── touch control pad ── */
+#touch-pad{
+  flex:1;display:grid;
+  grid-template-columns:1fr 1fr 1fr;
+  grid-template-rows:1fr 1fr;
+  gap:5px;padding:6px;
+  background:#0d0d0d;border-top:2px solid #1e1e1e;
+  min-height:120px;max-height:260px;
+}
+.tbtn{
+  border:none;border-radius:12px;color:#fff;
+  font-size:clamp(0.75rem,3vw,1rem);font-weight:700;
+  cursor:pointer;display:flex;flex-direction:column;
+  align-items:center;justify-content:center;gap:3px;
+  user-select:none;-webkit-user-select:none;
+  touch-action:manipulation;-webkit-tap-highlight-color:transparent;
+  transition:filter 0.1s;
+}
+.tbtn:active{filter:brightness(1.4);}
+.tbtn .ticon{font-size:clamp(1rem,4vw,1.5rem);line-height:1;}
+.tbtn.notch-up{background:#1a3a5c;}
+.tbtn.notch-dn{background:#152a42;}
+.tbtn.brake-up{background:#1a3a1a;}
+.tbtn.brake-dn{background:#122a12;}
+.tbtn.emrg{background:#4a1010;}
+.tbtn.ind{background:#3a2800;}
+
+/* ── keyboard shortcut bar (desktop only) ── */
+#kb{background:#111;border-top:1px solid #1e1e1e;display:flex;gap:4px;
+  padding:4px 14px;font-size:0.66rem;color:#444;flex-wrap:wrap;align-items:center;}
+.k{background:#1e1e1e;border:1px solid #333;border-radius:4px;padding:1px 6px;color:#888;font-size:0.66rem;}
+#st{margin-right:auto;color:#333;font-size:0.62rem;}
+
+/* ── overlay ── */
+#ov{display:none;position:fixed;inset:0;background:rgba(0,0,0,0.88);
+  z-index:99;align-items:center;justify-content:center;overflow-y:auto;padding:10px;}
+#ob{background:#161b22;border:1px solid #30363d;border-radius:14px;
+  padding:22px;max-width:520px;width:96%;font-family:'Segoe UI',Arial,sans-serif;
+  display:flex;flex-direction:column;gap:12px;max-height:90vh;overflow-y:auto;}
+
+/* ── hide keyboard bar on small screens ── */
+@media(max-width:600px){#kb{display:none;}}
+/* ── hide touch pad on desktop ── */
+@media(min-width:700px){#touch-pad{display:none;}}
+</style>
+</head>
+<body>
+<div id="game-wrap">
+  <canvas id="c" width="900" height="490"></canvas>
+</div>
+
+<!-- touch controls (visible on mobile) -->
+<div id="touch-pad">
+  <button class="tbtn notch-up" ontouchstart="e_notchUp()" onmousedown="e_notchUp()">
+    <span class="ticon">⬆️</span><span>הגבר נוצ'</span>
+  </button>
+  <button class="tbtn brake-up" ontouchstart="e_brakeCharge()" onmousedown="e_brakeCharge()">
+    <span class="ticon">🟢</span><span>טען בלם</span>
+  </button>
+  <button class="tbtn emrg" ontouchstart="e_emergency()" onmousedown="e_emergency()">
+    <span class="ticon">🚨</span><span>חירום</span>
+  </button>
+  <button class="tbtn notch-dn" ontouchstart="e_notchDn()" onmousedown="e_notchDn()">
+    <span class="ticon">⬇️</span><span>הפחת נוצ'</span>
+  </button>
+  <button class="tbtn brake-dn" ontouchstart="e_brakeRelease()" onmousedown="e_brakeRelease()">
+    <span class="ticon">🔴</span><span>שחרר בלם</span>
+  </button>
+  <button class="tbtn ind" id="btn-ind" ontouchstart="e_indBrake()" onmousedown="e_indBrake()">
+    <span class="ticon">🔒</span><span>בלם עצמי</span>
+  </button>
+</div>
+
+<!-- keyboard bar (visible on desktop) -->
+<div id="kb">
+  <span class="k">→</span> נוצ'+&nbsp; <span class="k">←</span> נוצ'–&nbsp;
+  <span class="k">↑</span> טען קו בלם&nbsp; <span class="k">↓</span> הורד לחץ&nbsp;
+  <span class="k">Space</span> חירום (0 bar)&nbsp; <span class="k">Enter</span> בלם עצמי
+  <span id="st"></span>
+  <button onclick="showPhaseMenu()" style="margin-right:8px;background:#1e1e1e;border:1px solid #444;border-radius:5px;padding:2px 10px;color:#aaa;font-size:0.72rem;cursor:pointer;">⚡ בחר שלב</button>
+</div>
+
+<div id="ov">
+  <div id="ob"></div>
+</div>
+
+<script>
+// ══════════════════════════════════════════════════
+//  CANVAS
+// ══════════════════════════════════════════════════
+const cv = document.getElementById('c');
+const cx = cv.getContext('2d');
+const CW = 900, CH = 490;
+const SCENE_H = 295;          // scene area
+const DASH_Y  = SCENE_H;
+const DASH_H  = CH - SCENE_H; // 195px dashboard
+const TX      = 560;          // train screen X — shifted right so loco+2 wagons fit
+const P5TX    = 200;          // phase5 loco screen X — left-shifted so coupled train fits on screen
+const GY      = 250;          // ground Y in scene
+const WS      = 14;           // world-to-pixel scale: 14px per meter
+                               // at 80 km/h = 22.2 m/s → 311 px/s scroll
+
+// ══════════════════════════════════════════════════
+//  TERRAIN
+// ══════════════════════════════════════════════════
+function tY(wx) {                // visual height — short frequent hills so they're clearly visible
+  return Math.sin(wx*0.010)*36 + Math.sin(wx*0.004)*22 + Math.cos(wx*0.018)*10;
+}
+function tGrad(wx) {             // dimensionless slope (rise/run in world-meters)
+  // tY is in pixels, WS px/m converts to meters
+  return (tY(wx+3)-tY(wx-3)) / (6 * WS);
+}
+function grdY(sx) {              // ground Y at screen X
+  return GY - tY(S.pos + (sx-TX)/WS);
+}
+
+// ══════════════════════════════════════════════════
+//  STATE
+// ══════════════════════════════════════════════════
+function mkState() {
+  return {
+    pos:0, vel:0, notch:0,
+    airTarget:5.0,     // brake pipe target bar (player controls this)
+    airP:5.0,          // actual brake pipe bar (lags target)
+    indBrake:false,    // locomotive independent brake (Enter)
+    rpm:420,
+    phase:'drive',   // drive|fault|stopped|trivia|rescue|end
+    spdLimit:80,
+    faultOn:false,
+    autobrake:false,
+    autoCutoff:false,
+    safetyMsg:'',
+    elapsed:0,
+    overTime:0,
+    scores:{comply:100, safety:100},
+    smoke:[],
+    rescueDone:false,
+    rescueBanner:0,
+    p4stage:'approach',  // approach|slow|coupling|coupled
+    collision:0,         // countdown for collision animation
+    colMsg:'',
+    colRestart:null,     // {pos,stage} to restore after collision
+    crossingWait:-1,     // -1=not started, 0+=seconds waited at crossing
+    crossingDone:false,  // completed the 20s stop at crossing
+    flagmanBoarded:false,// flagman boarded the loco after flagman stop
+    p5crossingWait:-1,   // phase5 crossing timer
+    p5crossingDone:false,
+  };
+}
+let S = mkState();
+
+// ══════════════════════════════════════════════════
+//  WORLD OBJECTS
+// ══════════════════════════════════════════════════
+const LIMITS  = [{at:400,v:60},{at:700,v:80},{at:1000,v:60},{at:1300,v:80}];
+const SIGNALS = [{pos:350,asp:'yellow'},{pos:650,asp:'green'},{pos:950,asp:'yellow'},{pos:1250,asp:'green'}];
+const TRIGS   = [{pos:1500,id:'fault',done:false},{pos:2000,id:'stop',done:false}];
+
+// Fence posts every 24m — primary motion reference
+const POSTS = Array.from({length:300},(_,i)=>i*24+8);
+// Trees
+const TREES_N = Array.from({length:55},(_,i)=>({ wx:i*170+Math.sin(i*7)*50, h:55+i%28, r:26+i%12 }));
+const TREES_F = Array.from({length:70},(_,i)=>({ wx:i*130+i%50*3, h:38+i%18, r:18+i%8 }));
+// Bushes at ground
+const BUSHES  = Array.from({length:200},(_,i)=>({ wx:i*42+i%20*3, r:8+i%7 }));
+// Buildings (far parallax) — houses and apartment blocks alternating
+const BLDGS = Array.from({length:60},(_,i)=>({
+  wx: i*220+Math.sin(i*3.7)*60,
+  type: i%4===0?'apt':i%4===1?'house':i%4===2?'house':'apt',
+  w: i%4===0?38+i%12:24+i%8,
+  h: i%4===0?70+i%30:32+i%18,
+  c: ['#c8a87a','#b09060','#d4b898','#e8c8a0'][i%4]
+}));
+
+// ══════════════════════════════════════════════════
+//  PHYSICS
+// ══════════════════════════════════════════════════
+const NA = [0,0.07,0.15,0.25,0.36,0.45,0.52,0.58,0.62]; // notch acceleration m/s²
+
+function step(dt) {
+  if (S.phase==='trivia'||S.phase==='end') return;
+  // Rescue phase: same physics, but simplified triggers
+  if (S.phase==='rescue') {
+    // collision animation countdown
+    if (S.collision>0) {
+      S.collision=Math.max(0,S.collision-dt);
+      S.vel=0; S.notch=0;
+      if (S.collision===0 && S.colRestart) {
+        S.pos=S.colRestart.pos; S.airTarget=5.0; S.airP=5.0;
+        S.safetyMsg=''; S.colRestart=null; S.colMsg='';
+      }
+    }
+    // warning banner
+    if (S.collision===0 && S.pos>=700 && S.pos<1200) S.safetyMsg='🔴 מתקרב לסימנור במצב סכנה — עצור!';
+    else if (S.pos<700) S.safetyMsg='';
+
+    if (!S.rescueDone && S.collision===0) {
+      // passed signal while moving → collision
+      if (S.pos>=1200 && S.vel>0.3) {
+        S.colRestart={pos: 1185};
+        S.collision=3.0; S.colMsg='🚨 עברת סימנור במצב סכנה!';
+        S.vel=0; S.notch=0; S.airTarget=0;
+        S.scores.safety=Math.max(0,S.scores.safety-20);
+      }
+      // stopped within 10m before signal → proceed to phase 3
+      else if (S.pos>=1190 && S.vel<=0.3) {
+        S.rescueDone=true;
+        S.vel=0; S.airTarget=0; S.notch=0; S.safetyMsg='';
+        setTimeout(showPhase3Form,1200);
+      }
+    }
+  }
+
+  // ── Phase 4 logic ──────────────────────────
+  // ── Phase 5 — rescue drive back ────────────────
+  if (S.phase==='phase5') {
+    if (S.collision>0) {
+      S.collision=Math.max(0,S.collision-dt);
+      S.vel=0; S.notch=0;
+      if (S.collision===0 && S.colRestart) {
+        S.pos=S.colRestart.pos; S.airTarget=5.0; S.airP=5.0;
+        S.p5crossingWait=-1; S.colRestart=null; S.colMsg='';
+      }
+    }
+    const kk=S.vel*3.6;
+    S.spdLimit=80;
+    const P5CROSS=450, P5STOP=440;
+    if (!S.p5crossingDone && S.collision===0) {
+      if (S.pos>=P5CROSS) {
+        triggerCollision5('❌ לא ביצעת תקנה 100 כנדרש!');
+      } else if (S.pos>=P5STOP-12 && S.pos<P5CROSS) {
+        if (S.vel<=0.3) {
+          if (S.p5crossingWait<0) S.p5crossingWait=0;
+          S.p5crossingWait+=dt;
+          if (S.p5crossingWait>=20) { S.p5crossingDone=true; S.safetyMsg='✅ יפה מאוד! ניתן להמשיך'; }
+        } else if (S.p5crossingWait>=0 && S.p5crossingWait<20) {
+          triggerCollision5('❌ לא ביצעת תקנה 100 כנדרש!');
+        }
+      }
+    }
+    if (kk>80.5 && S.collision===0) triggerCollision5('⚠️ חרגת במהירות 80 קמ"ש!');
+    if (S.p5crossingDone && S.pos>=650 && S.collision===0) {
+      S.phase='end'; S.vel=0; setTimeout(showFinalSuccess,800);
+    }
+  }
+
+  if (S.phase==='phase4') {
+    if (S.collision>0) {
+      S.collision=Math.max(0,S.collision-dt);
+      S.vel=0; S.notch=0;
+      if (S.collision===0 && S.colRestart) {
+        S.pos=S.colRestart.pos; S.p4stage=S.colRestart.stage;
+        S.vel=0; S.airTarget=5.0; S.airP=5.0;
+        S.spdLimit=S.p4stage==='approach'?60:10;
+        S.safetyMsg=''; S.colRestart=null; S.colMsg='';
+      }
+    }
+    const kk=S.vel*3.6;
+    if (S.p4stage==='approach') {
+      S.spdLimit=60;
+      if (kk>60.5 && S.collision===0) triggerCollision('⚠️ חרגת במהירות 60 קמ"ש!');
+      if (S.pos>=800 && S.vel>0.5 && S.collision===0) triggerCollision('🚨 לא עצרת 800 מטר מהרכבת!');
+      if (S.pos>=790 && S.pos<800 && S.vel<=0.5 && S.collision===0) { S.vel=0; S.safetyMsg='✅ יפה מאוד! המשך ב-10 קמ"ש בלבד'; S.p4stage='slow'; S.spdLimit=10; }
+      if (S.pos>=800 && S.vel<=0.5 && S.collision===0) { S.pos=800; S.vel=0; S.p4stage='slow'; S.spdLimit=10; S.safetyMsg='✅ יפה מאוד! המשך ב-10 קמ"ש בלבד'; }
+    } else if (S.p4stage==='slow') {
+      S.spdLimit=10;
+      const CROSS=1150, CROSS_STOP=1140; // crossing at 1150m, stop 10m before
+      if (kk>10.5 && S.collision===0) {
+        // moving too fast — but if in crossing zone, trigger takkana-100 fail
+        if (S.pos>=CROSS_STOP-10 && S.pos<CROSS && !S.crossingDone && S.crossingWait>=0)
+          triggerCollision('❌ לא ביצעת תקנה 100 כנדרש!');
+        else triggerCollision('⚠️ חרגת במהירות 10 קמ"ש!');
+      }
+      // ── crossing logic ───────────────────────
+      if (!S.crossingDone && S.collision===0) {
+        if (S.pos>=CROSS && !S.crossingDone) {
+          // passed crossing without completing wait
+          triggerCollision('❌ לא ביצעת תקנה 100 כנדרש!');
+        } else if (S.pos>=CROSS_STOP-12 && S.pos<CROSS) {
+          if (S.vel<=0.3) {
+            // stopped in zone — count time
+            if (S.crossingWait<0) S.crossingWait=0;
+            S.crossingWait+=dt;
+            if (S.crossingWait>=20) { S.crossingDone=true; S.safetyMsg='✅ יפה מאוד! ניתן להמשיך'; }
+          } else if (S.crossingWait>=0 && S.crossingWait<20) {
+            // moved too early
+            triggerCollision('❌ לא ביצעת תקנה 100 כנדרש!');
+          }
+        }
+      }
+      // ── flagman stop (100m before broken train at 1570) ──
+      const FLAG=1470;
+      if (S.pos>=FLAG && S.vel>0.5 && S.collision===0) triggerCollision('🚨 לא עצרת ליד עוזר הנהג!');
+      if (S.pos>=FLAG-10 && S.pos<FLAG && S.vel<=0.5 && S.collision===0) {
+        S.vel=0; S.flagmanBoarded=true; S.safetyMsg='✅ יפה מאוד! עוזר הנהג עלה לקטר — המשך לאט';
+        S.p4stage='coupling'; S.spdLimit=10;
+      }
+      if (S.pos>=FLAG && S.vel<=0.5 && S.collision===0) {
+        S.pos=FLAG; S.vel=0; S.flagmanBoarded=true;
+        S.safetyMsg='✅ יפה מאוד! עוזר הנהג עלה לקטר — המשך לאט';
+        S.p4stage='coupling'; S.spdLimit=10;
+      }
+    } else if (S.p4stage==='coupling') {
+      S.spdLimit=10;
+      if (kk>10.5 && S.collision===0) triggerCollision('⚠️ חרגת במהירות בעת חיבור!');
+      if (S.pos>=1558 && S.collision===0) { S.p4stage='coupled'; S.vel=0; S.notch=0; S.safetyMsg=''; setTimeout(showCoupledSuccess,1200); }
+    }
+  }
+
+  const kmh = S.vel*3.6;
+
+  // ── Safety system ──────────────────────────
+  if (kmh >= 84 && !S.autoCutoff) {
+    S.autoCutoff = true; S.notch = 0;
+    S.safetyMsg = '⚡ ניתוק סחיבה — 84 קמ"ש';
+  }
+  if (kmh >= 85 && !S.autobrake) {
+    S.autobrake = true; S.airTarget = 0;
+    S.safetyMsg = '🔴 בלימה אוטומטית — 85 קמ"ש';
+  }
+  if (S.autobrake && kmh <= 80) {
+    S.autobrake = false; S.safetyMsg = '';
+  }
+  if (kmh < 84) { S.autoCutoff = false; if(!S.autobrake) S.safetyMsg=''; }
+
+  // ── Air pressure ───────────────────────────
+  // Charging is slow (1.5), applying/emergency is fast (4.0)
+  const airRate = S.airTarget >= S.airP ? 1.5 : 4.0;
+  S.airP += (S.airTarget - S.airP) * airRate * dt;
+  S.airP  = Math.max(0, Math.min(5.0, S.airP));
+
+  // ── RPM ────────────────────────────────────
+  const rpmT = [420,580,740,940,1140,1390,1580,1760,1940][S.notch];
+  S.rpm += (rpmT - S.rpm) * 2.2 * dt;
+
+  // ── Forces ─────────────────────────────────
+  const drop     = Math.max(0, 5.0 - S.airP);
+  const brakeF   = drop * 0.45;                      // train brake from pipe
+  const indF     = S.indBrake ? 0.55 : 0;            // independent loco brake
+  const rescueMult = (S.phase==='rescue'||S.phase==='phase4'||S.phase==='phase5') ? 2.8 : 1.0; // single loco: faster
+  const tractF   = (S.airP < 4.5 || S.autoCutoff) ? 0 : NA[S.notch] * rescueMult;
+  const slope    = tGrad(S.pos);   // dimensionless grade (rise/run)
+  const rollF    = 0.022;
+
+  let acc = tractF - brakeF - indF - rollF - slope * 9.0; // 9 ≈ gravity component on grade
+  S.vel = Math.max(0, Math.min(45, S.vel + acc * dt));
+  S.pos += S.vel * dt;
+  S.elapsed += dt;
+
+  // ── Speed limit ────────────────────────────
+  if (S.phase!=='phase4' && S.phase!=='phase5') for (const l of LIMITS) if (Math.abs(l.at-S.pos)<100) S.spdLimit = l.v;
+
+  // ── Triggers ───────────────────────────────
+  for (const tr of TRIGS) {
+    if (!tr.done && S.pos >= tr.pos) {
+      tr.done = true;
+      if (tr.id==='fault') { S.faultOn=true; S.phase='fault'; }
+      if (tr.id==='stop')  { S.notch=0; S.airTarget=0; S.vel=0; S.phase='stopped'; setTimeout(startTrivia,2000); }
+    }
+  }
+
+  // ── Score ──────────────────────────────────
+  if (kmh > S.spdLimit+4) {
+    S.overTime+=dt;
+    if (S.overTime>2) { S.scores.comply=Math.max(0,S.scores.comply-0.2); S.scores.safety=Math.max(0,S.scores.safety-0.1); }
+  } else S.overTime=0;
+
+  // ── Smoke ──────────────────────────────────
+  if (S.notch>0&&S.airP>4.2) {
+    if (S.phase==='phase5') {
+      for (let i=0;i<S.notch*0.35;i++) S.smoke.push({ x:P5TX+112,y:grdY(P5TX)-95, vx:0.6+Math.random()*0.6, vy:-1.3-Math.random(), r:6+Math.random()*4, life:1 });
+    } else {
+      for (let i=0;i<S.notch*0.35;i++) S.smoke.push({ x:TX-112,y:grdY(TX)-95, vx:-0.6-Math.random()*0.6, vy:-1.3-Math.random(), r:6+Math.random()*4, life:1 });
+    }
+  }
+  S.smoke=S.smoke.filter(p=>{ p.x+=p.vx; p.y+=p.vy*0.88; p.r+=0.35; p.life-=0.022; return p.life>0; });
+  if(S.rescueBanner>0) S.rescueBanner=Math.max(0,S.rescueBanner-dt);
+}
+
+// ══════════════════════════════════════════════════
+//  SCENE DRAWING
+// ══════════════════════════════════════════════════
+function drawSky() {
+  const g=cx.createLinearGradient(0,0,0,SCENE_H);
+  g.addColorStop(0,'#5ab4e8'); g.addColorStop(0.5,'#8fcce8'); g.addColorStop(1,'#b4dcf0');
+  cx.fillStyle=g; cx.fillRect(0,0,CW,SCENE_H);
+}
+
+function drawClouds(t) {
+  cx.fillStyle='rgba(255,255,255,0.92)';
+  [50,240,420,620,800].forEach((ox,i)=>{
+    const scx=((ox-t*(0.04+i*0.007))%(CW+200)+CW+200)%(CW+200)-100;
+    const scy=28+i*16;
+    cx.beginPath();
+    cx.arc(scx,scy,32+i*6,0,Math.PI*2);
+    cx.arc(scx+28+i*3,scy-12,24+i*3,0,Math.PI*2);
+    cx.arc(scx+52+i*4,scy,28+i*4,0,Math.PI*2);
+    cx.arc(scx+22,scy+8,22,0,Math.PI*2);
+    cx.fill();
+  });
+}
+
+function drawMountains(off) {
+  // far green hills
+  cx.fillStyle='#6ea85e';
+  cx.beginPath(); cx.moveTo(0,SCENE_H);
+  for (let x=0;x<=CW;x+=8) { const w=x+off*0.05; cx.lineTo(x,SCENE_H-60-Math.sin(w*0.004)*50-Math.sin(w*0.0015)*40); }
+  cx.lineTo(CW,SCENE_H); cx.closePath(); cx.fill();
+
+  cx.fillStyle='#88c068';
+  cx.beginPath(); cx.moveTo(0,SCENE_H);
+  for (let x=0;x<=CW;x+=8) { const w=x+off*0.09; cx.lineTo(x,SCENE_H-38-Math.sin(w*0.006)*35-Math.sin(w*0.002)*28); }
+  cx.lineTo(CW,SCENE_H); cx.closePath(); cx.fill();
+}
+
+function drawBuildings(dp) {
+  BLDGS.forEach(b=>{
+    // Far parallax 0.18 — behind trees
+    const sx=((b.wx-dp*0.18)*WS%(CW+300)+CW+300)%(CW+300)-100;
+    if(sx<-60||sx>CW+60) return;
+    const by=SCENE_H-52;  // sit on horizon line
+    if(b.type==='apt'){
+      // apartment block
+      cx.fillStyle=b.c; cx.fillRect(sx-b.w/2,by-b.h,b.w,b.h);
+      cx.strokeStyle='rgba(0,0,0,0.2)'; cx.lineWidth=1; cx.strokeRect(sx-b.w/2,by-b.h,b.w,b.h);
+      // windows grid
+      const cols=Math.max(2,Math.floor(b.w/10)), rows=Math.max(2,Math.floor(b.h/14));
+      for(let r=0;r<rows;r++) for(let c=0;c<cols;c++){
+        const lit=Math.sin(b.wx*0.07+r*1.3+c*2.1)>0.1;
+        cx.fillStyle=lit?'#ffe88a':'#334';
+        cx.fillRect(sx-b.w/2+3+c*(b.w-6)/cols, by-b.h+4+r*(b.h-8)/rows, (b.w-6)/cols-2, (b.h-8)/rows-2);
+      }
+      // roof
+      cx.fillStyle='#888'; cx.fillRect(sx-b.w/2-2,by-b.h,b.w+4,4);
+    } else {
+      // house
+      cx.fillStyle=b.c; cx.fillRect(sx-b.w/2,by-b.h,b.w,b.h);
+      cx.strokeStyle='rgba(0,0,0,0.2)'; cx.lineWidth=1; cx.strokeRect(sx-b.w/2,by-b.h,b.w,b.h);
+      // roof triangle
+      cx.fillStyle='#884422';
+      cx.beginPath(); cx.moveTo(sx-b.w/2-3,by-b.h); cx.lineTo(sx,by-b.h-14); cx.lineTo(sx+b.w/2+3,by-b.h); cx.closePath(); cx.fill();
+      cx.strokeStyle='rgba(0,0,0,0.2)'; cx.lineWidth=1;
+      cx.beginPath(); cx.moveTo(sx-b.w/2-3,by-b.h); cx.lineTo(sx,by-b.h-14); cx.lineTo(sx+b.w/2+3,by-b.h); cx.closePath(); cx.stroke();
+      // door
+      cx.fillStyle='#6a3820'; cx.fillRect(sx-4,by-12,8,12);
+      // windows
+      cx.fillStyle='#ffe88a'; cx.fillRect(sx-b.w/2+4,by-b.h+5,8,7); cx.fillRect(sx+b.w/2-12,by-b.h+5,8,7);
+    }
+  });
+}
+
+function drawTrees(dp) {
+  const p5=S.phase==='phase5';
+  // Far trees (parallax 0.28)
+  TREES_F.forEach(tr=>{
+    const sx=((tr.wx-dp*0.28)*WS%(CW+200)+CW+200)%(CW+200)-80;
+    drawTree(sx, GY-4, tr.r*0.7, tr.h*0.7, '#4a9030','#2e6818');
+  });
+  // Near trees
+  TREES_N.forEach(tr=>{
+    const sx=p5 ? P5TX-(tr.wx-S.pos)*WS : TX+(tr.wx-S.pos)*WS;
+    if (sx<-90||sx>CW+90) return;
+    drawTree(sx, grdY(sx), tr.r, tr.h, '#5ab838','#3a8820');
+  });
+}
+
+function drawTree(x,by,r,h,c1,c2) {
+  cx.fillStyle='#5c3a1e';
+  cx.fillRect(x-4,by-h*0.38,8,h*0.38);
+  cx.strokeStyle='#3c2010'; cx.lineWidth=1;
+  cx.strokeRect(x-4,by-h*0.38,8,h*0.38);
+  [c2,c1,'#78d040'].forEach((c,i)=>{
+    cx.fillStyle=c;
+    cx.beginPath(); cx.arc(x+[-r*0.15,r*0.12,0][i], by-h*(0.5+i*0.12), r*(0.85-i*0.1), 0,Math.PI*2); cx.fill();
+    cx.strokeStyle='rgba(0,0,0,0.15)'; cx.lineWidth=1;
+    cx.beginPath(); cx.arc(x+[-r*0.15,r*0.12,0][i], by-h*(0.5+i*0.12), r*(0.85-i*0.1), 0,Math.PI*2); cx.stroke();
+  });
+}
+
+function drawBushes() {
+  const p5=S.phase==='phase5';
+  BUSHES.forEach(b=>{
+    const sx=p5 ? P5TX-(b.wx-S.pos)*WS : TX+(b.wx-S.pos)*WS;
+    if (sx<-30||sx>CW+30) return;
+    const by=grdY(sx)+4;
+    cx.fillStyle='#50a028';
+    cx.beginPath(); cx.arc(sx,by,b.r,0,Math.PI*2); cx.fill();
+    cx.fillStyle='#68c038';
+    cx.beginPath(); cx.arc(sx-b.r*0.3,by-b.r*0.3,b.r*0.65,0,Math.PI*2); cx.fill();
+  });
+}
+
+function drawGround() {
+  const g=cx.createLinearGradient(0,GY-5,0,SCENE_H);
+  g.addColorStop(0,'#a07830'); g.addColorStop(0.25,'#7a5818'); g.addColorStop(1,'#3a2808');
+  cx.fillStyle=g;
+  cx.beginPath(); cx.moveTo(0,SCENE_H);
+  for (let sx=0;sx<=CW;sx+=6) cx.lineTo(sx,grdY(sx)+8);
+  cx.lineTo(CW,SCENE_H); cx.closePath(); cx.fill();
+  // grass strip
+  cx.strokeStyle='#70b830'; cx.lineWidth=4;
+  cx.beginPath();
+  for (let sx=0;sx<=CW;sx+=6) sx===0?cx.moveTo(sx,grdY(sx)+3):cx.lineTo(sx,grdY(sx)+3);
+  cx.stroke();
+  // ballast
+  cx.fillStyle='#8a8070';
+  cx.beginPath(); cx.moveTo(0,SCENE_H);
+  for (let sx=0;sx<=CW;sx+=6) cx.lineTo(sx,grdY(sx)+6);
+  for (let sx=CW;sx>=0;sx-=6) cx.lineTo(sx,grdY(sx)+18);
+  cx.closePath(); cx.fill();
+}
+
+function drawFencePosts() {
+  const p5=S.phase==='phase5';
+  POSTS.forEach(wx=>{
+    const sx=p5 ? P5TX-(wx-S.pos)*WS : TX+(wx-S.pos)*WS;
+    if (sx<-10||sx>CW+10) return;
+    const by=grdY(sx);
+    cx.fillStyle='#704828'; cx.fillRect(sx-2,by-28,4,28);
+    cx.fillStyle='#906030'; cx.fillRect(sx-3,by-30,6,5);
+    // wire
+    if (sx<CW-1) {
+      const nx=sx+24*WS; // next post screen x (approx, for wire line)
+      cx.strokeStyle='#555'; cx.lineWidth=1;
+      cx.beginPath(); cx.moveTo(sx,by-22); cx.lineTo(Math.min(nx,CW),grdY(Math.min(nx,CW))-22); cx.stroke();
+    }
+  });
+}
+
+function drawTrack() {
+  const off=S.phase==='phase5' ? ((-S.pos*WS)%30+30)%30 : (S.pos*WS)%30;
+  // sleepers
+  for (let sx=-30+off;sx<CW+30;sx+=30) {
+    const ty=grdY(sx), ang=Math.atan2(grdY(sx+3)-grdY(sx-3),6);
+    cx.save(); cx.translate(sx,ty); cx.rotate(ang);
+    cx.fillStyle='#6a4828'; cx.fillRect(-20,-4,40,9);
+    cx.fillStyle='#7e5c38'; cx.fillRect(-18,-4,36,4);
+    cx.restore();
+  }
+  // rails
+  [-7,7].forEach(o=>{
+    cx.beginPath();
+    for (let sx=0;sx<=CW;sx+=4) { const ty=grdY(sx); sx===0?cx.moveTo(sx,ty+o*0.35):cx.lineTo(sx,ty+o*0.35); }
+    cx.strokeStyle='#bbb'; cx.lineWidth=4.5; cx.stroke();
+    cx.beginPath();
+    for (let sx=0;sx<=CW;sx+=4) { const ty=grdY(sx); sx===0?cx.moveTo(sx,ty+o*0.35-2):cx.lineTo(sx,ty+o*0.35-2); }
+    cx.strokeStyle='#eee'; cx.lineWidth=1.5; cx.stroke();
+  });
+}
+
+function drawWorldObjects() {
+  // Phase 4: draw broken train at 1570m and flagman at 1500m
+  if (S.phase==='phase4') {
+    const bsx=TX+(1570-S.pos)*WS; // broken train rear screen x
+
+    // ── level crossing at 1150m ──────────────────
+    const csx=TX+(1150-S.pos)*WS;
+    if (csx>-120 && csx<CW+120) {
+      const cty=grdY(Math.max(0,Math.min(CW,csx)));
+      const done=S.crossingDone;
+
+      // road surface (wide asphalt strip, drawn before track)
+      cx.fillStyle='#6e6e6e'; cx.fillRect(csx-60,cty-22,120,26);
+      // road edge lines
+      cx.strokeStyle='#555'; cx.lineWidth=1.5;
+      cx.beginPath(); cx.moveTo(csx-60,cty-22); cx.lineTo(csx+60,cty-22); cx.stroke();
+      cx.beginPath(); cx.moveTo(csx-60,cty+4);  cx.lineTo(csx+60,cty+4);  cx.stroke();
+      // yellow center dashes
+      cx.strokeStyle='#e8c800'; cx.lineWidth=2; cx.setLineDash([8,6]);
+      cx.beginPath(); cx.moveTo(csx-60,cty-8); cx.lineTo(csx+60,cty-8); cx.stroke();
+      cx.setLineDash([]);
+
+      // ── barrier helper ────────────────────────
+      const drawBarrier = (bx, by, armDir) => {
+        // vertical pole — white with red band at top
+        cx.fillStyle='#e8e8e8'; cx.fillRect(bx-4,by-68,8,68);
+        cx.fillStyle='#cc2200'; cx.fillRect(bx-4,by-68,8,14);
+        cx.strokeStyle='#aaa'; cx.lineWidth=1; cx.strokeRect(bx-4,by-68,8,68);
+
+        // X (Andrew's cross) sign on a small pole beside barrier
+        const xs=bx+armDir*22, ys=by-90;
+        cx.fillStyle='#e8e8e8'; cx.fillRect(xs-3,ys-2,6,32);
+        // X cross arms
+        cx.strokeStyle='#cc2200'; cx.lineWidth=4;
+        cx.beginPath(); cx.moveTo(xs-14,ys-16); cx.lineTo(xs+14,ys+14); cx.stroke();
+        cx.beginPath(); cx.moveTo(xs+14,ys-16); cx.lineTo(xs-14,ys+14); cx.stroke();
+        cx.strokeStyle='#fff'; cx.lineWidth=1.5;
+        cx.beginPath(); cx.moveTo(xs-14,ys-16); cx.lineTo(xs+14,ys+14); cx.stroke();
+        cx.beginPath(); cx.moveTo(xs+14,ys-16); cx.lineTo(xs-14,ys+14); cx.stroke();
+
+        // signal lights (two red circles on pole)
+        cx.fillStyle='#333'; cx.fillRect(bx+armDir*10-3,by-92,6,30);
+        const flash=!done&&Math.floor(Date.now()/400)%2===0;
+        cx.fillStyle=flash?'#ff2200':'#660000';
+        cx.beginPath(); cx.arc(bx+armDir*10,by-88,6,0,Math.PI*2); cx.fill();
+        if(flash){cx.shadowColor='#ff2200';cx.shadowBlur=10;cx.beginPath();cx.arc(bx+armDir*10,by-88,6,0,Math.PI*2);cx.fill();cx.shadowBlur=0;}
+        cx.fillStyle=flash?'#660000':'#ff2200';
+        cx.beginPath(); cx.arc(bx+armDir*10,by-74,6,0,Math.PI*2); cx.fill();
+        if(!flash){cx.shadowColor='#ff2200';cx.shadowBlur=10;cx.beginPath();cx.arc(bx+armDir*10,by-74,6,0,Math.PI*2);cx.fill();cx.shadowBlur=0;}
+
+        // barrier arm — striped red/white
+        const armLen=48;
+        cx.save(); cx.translate(bx,by-54);
+        const armAng=done?-Math.PI/2:0; // up when done, horizontal when closed
+        cx.rotate(armDir<0?armAng:-armAng);
+        // draw striped arm
+        for(let s=0;s<armLen;s+=8){
+          cx.fillStyle=Math.floor(s/8)%2===0?'#cc2200':'#e8e8e8';
+          cx.fillRect(armDir<0?-s-8:-s, -4, 8, 8);
+        }
+        cx.strokeStyle='#993300'; cx.lineWidth=1;
+        cx.strokeRect(armDir<0?-armLen:-armLen, -4, armLen, 8);
+        // counterweight ball
+        cx.fillStyle='#444';
+        cx.beginPath(); cx.arc(armDir<0?4:-4,0,5,0,Math.PI*2); cx.fill();
+        cx.restore();
+      }
+
+      drawBarrier(csx-52, cty, -1);  // left barrier (arm extends left = toward road)
+      drawBarrier(csx+52, cty,  1);  // right barrier
+
+      // "מפגש כביש-מסילה" sign (only when approaching)
+      if(Math.abs(csx-TX)<500){
+        cx.fillStyle='rgba(0,0,0,0.75)'; rr(cx,csx-44,cty-108,88,16,4); cx.fill();
+        cx.fillStyle='#fff'; cx.font='bold 8px Arial'; cx.textAlign='center';
+        cx.fillText('מפגש כביש-מסילה',csx,cty-98);
+      }
+    }
+
+    // ── flagman with red flag (100m before broken train) ──
+    const fsx=TX+(1470-S.pos)*WS;
+    if (!S.flagmanBoarded && fsx>-20 && fsx<CW+60) {
+      const fy=grdY(Math.max(0,Math.min(CW,fsx)));
+      // body (orange safety vest)
+      cx.fillStyle='#ff8800'; cx.fillRect(fsx+16,fy-44,12,24);
+      cx.fillStyle='#1a2a88'; cx.fillRect(fsx+16,fy-20,12,20); // trousers
+      // head + helmet
+      cx.fillStyle='#f5c5a0'; cx.beginPath(); cx.arc(fsx+22,fy-50,7,0,Math.PI*2); cx.fill();
+      cx.strokeStyle='#333'; cx.lineWidth=1; cx.stroke();
+      cx.fillStyle='#ffcc00'; cx.beginPath();
+      cx.ellipse(fsx+22,fy-55,9,5,0,Math.PI,0); cx.fill();
+      // legs
+      cx.strokeStyle='#1a2a88'; cx.lineWidth=3;
+      cx.beginPath(); cx.moveTo(fsx+22,fy); cx.lineTo(fsx+18,fy+8); cx.stroke();
+      cx.beginPath(); cx.moveTo(fsx+22,fy); cx.lineTo(fsx+26,fy+8); cx.stroke();
+      // arm + flag pole
+      cx.strokeStyle='#666'; cx.lineWidth=2;
+      cx.beginPath(); cx.moveTo(fsx+22,fy-40); cx.lineTo(fsx+42,fy-56); cx.stroke();
+      // red flag
+      cx.fillStyle='#dd1010';
+      cx.beginPath(); cx.moveTo(fsx+42,fy-56); cx.lineTo(fsx+66,fy-50); cx.lineTo(fsx+42,fy-40); cx.closePath(); cx.fill();
+      cx.strokeStyle='#990000'; cx.lineWidth=1; cx.stroke();
+      // label
+      cx.fillStyle='rgba(0,0,0,0.75)'; rr(cx,fsx+4,fy-72,36,14,4); cx.fill();
+      cx.fillStyle='#fff'; cx.font='bold 8px Arial'; cx.textAlign='center';
+      cx.fillText('עוזר נהג',fsx+22,fy-62);
+    }
+
+    // flagman on loco cab (after boarding)
+    if (S.flagmanBoarded && (S.p4stage==='coupling'||S.p4stage==='coupled')) {
+      const lty=grdY(TX);
+      // small figure in cab side window area
+      cx.fillStyle='#ff8800'; cx.fillRect(TX+52,lty-130,7,14);
+      cx.fillStyle='#f5c5a0'; cx.beginPath(); cx.arc(TX+56,lty-135,5,0,Math.PI*2); cx.fill();
+      cx.fillStyle='#ffcc00'; cx.beginPath();
+      cx.ellipse(TX+56,lty-139,6,3,0,Math.PI,0); cx.fill();
+    }
+
+    // broken train (static loco facing right, rear toward player)
+    if (bsx>-250 && bsx<CW+250) {
+      const bty=grdY(Math.max(0,Math.min(CW,bsx+190)));
+      cx.save(); cx.translate(bsx+190, bty); // center of broken loco
+      drawBrokenLoco();
+      cx.restore();
+    }
+    return;
+  }
+
+  // Phase 5: rescue loco pulling broken loco — going LEFT — crossing at 450m
+  if (S.phase==='phase5') {
+    const P5CROSS=450;
+    const csx=P5TX-(P5CROSS-S.pos)*WS; // phase5 goes LEFT: world pos increases LEFT
+    if (csx>-120 && csx<CW+120) {
+      const cty=grdY(Math.max(0,Math.min(CW,csx)));
+      const done=S.p5crossingDone;
+      cx.fillStyle='#6e6e6e'; cx.fillRect(csx-60,cty-22,120,26);
+      cx.strokeStyle='#555'; cx.lineWidth=1.5;
+      cx.beginPath(); cx.moveTo(csx-60,cty-22); cx.lineTo(csx+60,cty-22); cx.stroke();
+      cx.beginPath(); cx.moveTo(csx-60,cty+4);  cx.lineTo(csx+60,cty+4);  cx.stroke();
+      cx.strokeStyle='#e8c800'; cx.lineWidth=2; cx.setLineDash([8,6]);
+      cx.beginPath(); cx.moveTo(csx-60,cty-8); cx.lineTo(csx+60,cty-8); cx.stroke();
+      cx.setLineDash([]);
+      const drawBarrierP5 = (bx, by, armDir) => {
+        cx.fillStyle='#e8e8e8'; cx.fillRect(bx-4,by-68,8,68);
+        cx.fillStyle='#cc2200'; cx.fillRect(bx-4,by-68,8,14);
+        cx.strokeStyle='#aaa'; cx.lineWidth=1; cx.strokeRect(bx-4,by-68,8,68);
+        const xs=bx+armDir*22, ys=by-90;
+        cx.fillStyle='#e8e8e8'; cx.fillRect(xs-3,ys-2,6,32);
+        cx.strokeStyle='#cc2200'; cx.lineWidth=4;
+        cx.beginPath(); cx.moveTo(xs-14,ys-16); cx.lineTo(xs+14,ys+14); cx.stroke();
+        cx.beginPath(); cx.moveTo(xs+14,ys-16); cx.lineTo(xs-14,ys+14); cx.stroke();
+        cx.strokeStyle='#fff'; cx.lineWidth=1.5;
+        cx.beginPath(); cx.moveTo(xs-14,ys-16); cx.lineTo(xs+14,ys+14); cx.stroke();
+        cx.beginPath(); cx.moveTo(xs+14,ys-16); cx.lineTo(xs-14,ys+14); cx.stroke();
+        cx.fillStyle='#333'; cx.fillRect(bx+armDir*10-3,by-92,6,30);
+        const flash=!done&&Math.floor(Date.now()/400)%2===0;
+        cx.fillStyle=flash?'#ff2200':'#660000';
+        cx.beginPath(); cx.arc(bx+armDir*10,by-88,6,0,Math.PI*2); cx.fill();
+        if(flash){cx.shadowColor='#ff2200';cx.shadowBlur=10;cx.beginPath();cx.arc(bx+armDir*10,by-88,6,0,Math.PI*2);cx.fill();cx.shadowBlur=0;}
+        cx.fillStyle=flash?'#660000':'#ff2200';
+        cx.beginPath(); cx.arc(bx+armDir*10,by-74,6,0,Math.PI*2); cx.fill();
+        if(!flash){cx.shadowColor='#ff2200';cx.shadowBlur=10;cx.beginPath();cx.arc(bx+armDir*10,by-74,6,0,Math.PI*2);cx.fill();cx.shadowBlur=0;}
+        const armLen=48;
+        cx.save(); cx.translate(bx,by-54);
+        const armAng=done?-Math.PI/2:0;
+        cx.rotate(armDir<0?armAng:-armAng);
+        for(let s=0;s<armLen;s+=8){
+          cx.fillStyle=Math.floor(s/8)%2===0?'#cc2200':'#e8e8e8';
+          cx.fillRect(armDir<0?-s-8:-s, -4, 8, 8);
+        }
+        cx.strokeStyle='#993300'; cx.lineWidth=1;
+        cx.strokeRect(armDir<0?-armLen:-armLen, -4, armLen, 8);
+        cx.fillStyle='#444'; cx.beginPath(); cx.arc(armDir<0?4:-4,0,5,0,Math.PI*2); cx.fill();
+        cx.restore();
+      };
+      drawBarrierP5(csx-52, cty, -1);
+      drawBarrierP5(csx+52, cty,  1);
+      if(Math.abs(csx-TX)<500){
+        cx.fillStyle='rgba(0,0,0,0.75)'; rr(cx,csx-44,cty-108,88,16,4); cx.fill();
+        cx.fillStyle='#fff'; cx.font='bold 8px Arial'; cx.textAlign='center';
+        cx.fillText('מפגש כביש-מסילה',csx,cty-98);
+      }
+    }
+    return;
+  }
+
+  // In rescue phase: only draw the red signal at 1200m
+  if (S.phase==='rescue') {
+    const sx=TX+(1200-S.pos)*WS;
+    if (sx>-40&&sx<CW+40) drawSignal(sx,grdY(sx),'red');
+    // station platform at 1200m
+    if (sx>-200&&sx<CW+200) {
+      const ty=grdY(sx);
+      cx.fillStyle='#c8a070'; cx.fillRect(sx-10,ty-8,120,8);
+      cx.strokeStyle='#8a5830'; cx.lineWidth=1; cx.strokeRect(sx-10,ty-8,120,8);
+      cx.fillStyle='#888'; cx.font='bold 10px Arial'; cx.textAlign='center';
+      cx.fillText('תחנה',sx+50,ty-12);
+    }
+    return;
+  }
+  SIGNALS.forEach(s=>{
+    const sx=TX+(s.pos-S.pos)*WS;
+    if (sx<-40||sx>CW+40) return;
+    drawSignal(sx,grdY(sx),s.asp);
+  });
+  LIMITS.forEach(l=>{
+    const sx=TX+(l.at-S.pos)*WS;
+    if (sx<-40||sx>CW+40) return;
+    drawSpeedSign(sx,grdY(sx),l.v);
+  });
+}
+
+function drawSignal(sx,ty,asp) {
+  cx.fillStyle='#444'; cx.fillRect(sx-2.5,ty-65,5,65);
+  cx.strokeStyle='#333'; cx.lineWidth=1; cx.beginPath(); cx.moveTo(sx,ty-65); cx.lineTo(sx+26,ty-60); cx.stroke();
+  cx.fillStyle='#111'; rr(cx,sx+22,ty-65,18,40,4); cx.fill();
+  cx.strokeStyle='#333'; cx.lineWidth=1; rr(cx,sx+22,ty-65,18,40,4); cx.stroke();
+  const ON={red:'#ff2828',yellow:'#ffcc00',green:'#22ff66'};
+  const OFF={red:'#2a0000',yellow:'#2a1800',green:'#002210'};
+  ['red','yellow','green'].forEach((c,i)=>{
+    const lx=sx+31, ly=ty-58+i*13;
+    cx.fillStyle=c===asp?ON[c]:OFF[c];
+    cx.beginPath(); cx.arc(lx,ly,6,0,Math.PI*2); cx.fill();
+    if (c===asp){ cx.shadowColor=ON[c]; cx.shadowBlur=12; cx.beginPath(); cx.arc(lx,ly,6,0,Math.PI*2); cx.fill(); cx.shadowBlur=0; }
+  });
+  cx.fillStyle='#222'; rr(cx,sx+20,ty-3,22,4,2); cx.fill();
+}
+
+function drawSpeedSign(sx,ty,v) {
+  cx.fillStyle='#555'; cx.fillRect(sx-2,ty-52,4,52);
+  cx.fillStyle='#fff'; cx.beginPath(); cx.arc(sx,ty-58,16,0,Math.PI*2); cx.fill();
+  cx.strokeStyle='#cc0000'; cx.lineWidth=4; cx.beginPath(); cx.arc(sx,ty-58,16,0,Math.PI*2); cx.stroke();
+  cx.fillStyle='#cc0000'; cx.font=`bold ${v>=100?10:12}px Arial`; cx.textAlign='center';
+  cx.fillText(v,sx,ty-54);
+}
+
+// ══════════════════════════════════════════════════
+//  SMOKE
+// ══════════════════════════════════════════════════
+function drawSmoke() {
+  S.smoke.forEach(p=>{
+    cx.fillStyle=`rgba(70,65,60,${p.life*0.4})`;
+    cx.beginPath(); cx.arc(p.x,p.y,p.r,0,Math.PI*2); cx.fill();
+  });
+}
+
+// ══════════════════════════════════════════════════
+//  LOCOMOTIVE — proportional to reference image 2
+//  Orange/red EMD-style diesel, black outlines everywhere
+// ══════════════════════════════════════════════════
+function drawTrain() {
+  // Phase 5: rescue loco going LEFT (mirrored), broken loco (also mirrored), wagon
+  if (S.phase==='phase5') {
+    const locoX=P5TX; // left-shifted so full 3-unit train fits on 900px canvas
+    const ang=Math.atan2(grdY(locoX+12)-grdY(locoX-12),24);
+
+    // ── rescue loco (mirrored, facing left) ──────────────────
+    cx.save(); cx.translate(locoX,grdY(locoX)); cx.rotate(ang); cx.scale(-1,1);
+    drawLoco();
+    cx.restore();
+    // "קטר מחלץ" label above rescue loco
+    cx.fillStyle='rgba(20,80,180,0.88)'; rr(cx,locoX-46,grdY(locoX)-128,92,17,4); cx.fill();
+    cx.fillStyle='#fff'; cx.font='bold 9px Arial'; cx.textAlign='center';
+    cx.fillText('קטר מחלץ',locoX,grdY(locoX)-115);
+
+    // coupling between rescue loco rear and broken loco nose
+    drawBuffers(locoX+194);
+
+    // ── broken loco (mirrored, facing left) centered at locoX+384 ──
+    const bLocoX=locoX+384;
+    cx.save(); cx.translate(bLocoX,grdY(bLocoX)); cx.rotate(ang); cx.scale(-1,1);
+    drawBrokenLoco._skipLabel=true;
+    drawBrokenLoco();
+    drawBrokenLoco._skipLabel=false;
+    cx.restore();
+    // "קטר משותק" label in screen coords (not flipped)
+    cx.fillStyle='rgba(180,20,20,0.88)'; rr(cx,bLocoX-52,grdY(bLocoX)-128,104,17,4); cx.fill();
+    cx.fillStyle='#fff'; cx.font='bold 9px Arial'; cx.textAlign='center';
+    cx.fillText('רכבת משותקת',bLocoX,grdY(bLocoX)-115);
+
+    // coupling between broken loco rear and wagon
+    drawBuffers(locoX+576);
+
+    // wagon
+    drawWagon(locoX+660, {c1:'#2a4a7a',c2:'#1a3058',ww:145,wh:52});
+    return;
+  }
+
+  if (S.phase!=='rescue' && S.phase!=='phase4') {
+    // 2 wagons behind loco
+    const WAGONS=[
+      {off:-289,c1:'#8b3a1a',c2:'#6a2a0e',ww:150,wh:55},
+      {off:-449,c1:'#2a4a7a',c2:'#1a3058',ww:145,wh:52},
+    ];
+    WAGONS.forEach(w=>drawWagon(TX+w.off,w));
+    drawBuffers(TX-247);
+    drawBuffers(TX-369);
+  }
+
+  const ty=grdY(TX);
+  const ang=Math.atan2(grdY(TX+12)-grdY(TX-12),24);
+  cx.save(); cx.translate(TX,ty); cx.rotate(ang);
+  drawLoco();
+  cx.restore();
+}
+
+function drawBuffers(cx2) {
+  // cx2 = screen X of the coupling point
+  const ty=grdY(cx2);
+  const ang=Math.atan2(grdY(cx2+8)-grdY(cx2-8),16);
+  cx.save(); cx.translate(cx2,ty); cx.rotate(ang);
+  // left vehicle buffer (right side)
+  [-12,12].forEach(oy=>{
+    // buffer beam
+    cx.fillStyle='#2a2a2a'; cx.fillRect(-18,oy-4,18,8);
+    cx.strokeStyle='#111'; cx.lineWidth=1; cx.strokeRect(-18,oy-4,18,8);
+    // buffer head (disk)
+    cx.fillStyle='#555'; cx.beginPath(); cx.arc(-18,oy,7,0,Math.PI*2); cx.fill();
+    cx.strokeStyle='#333'; cx.lineWidth=1.5; cx.beginPath(); cx.arc(-18,oy,7,0,Math.PI*2); cx.stroke();
+    // spring/shank
+    cx.strokeStyle='#666'; cx.lineWidth=2;
+    cx.beginPath(); cx.moveTo(-10,oy); cx.lineTo(-4,oy); cx.stroke();
+  });
+  // right vehicle buffer (left side)
+  [-12,12].forEach(oy=>{
+    cx.fillStyle='#2a2a2a'; cx.fillRect(0,oy-4,18,8);
+    cx.strokeStyle='#111'; cx.lineWidth=1; cx.strokeRect(0,oy-4,18,8);
+    cx.fillStyle='#555'; cx.beginPath(); cx.arc(18,oy,7,0,Math.PI*2); cx.fill();
+    cx.strokeStyle='#333'; cx.lineWidth=1.5; cx.beginPath(); cx.arc(18,oy,7,0,Math.PI*2); cx.stroke();
+    cx.strokeStyle='#666'; cx.lineWidth=2;
+    cx.beginPath(); cx.moveTo(4,oy); cx.lineTo(10,oy); cx.stroke();
+  });
+  // screw coupler in center
+  cx.fillStyle='#444'; cx.fillRect(-6,-4,12,8);
+  cx.strokeStyle='#222'; cx.lineWidth=1; cx.strokeRect(-6,-4,12,8);
+  cx.restore();
+}
+
+// Broken loco — same proportions as drawLoco() but desaturated grey; cab clearly distinct
+function drawBrokenLoco() {
+  const RL=-190,RR=190,HT=-108,HB=-16,CT=-138,CL=38,CR=122;
+
+  // ── FRAME ─────────────────────────────────────
+  cx.fillStyle='#111'; cx.fillRect(RL-4,HB,RR-RL+8,18);
+  cx.strokeStyle='#000'; cx.lineWidth=2; cx.strokeRect(RL-4,HB,RR-RL+8,18);
+  cx.fillStyle='#151515'; rr(cx,RL+30,HB+4,200,12,4); cx.fill();
+
+  // ── BOGIES (drawn behind body) ────────────────
+  drawBogie(-105,2,3);
+  drawBogie(82,  2,3);
+
+  // ── LONG HOOD (greyed) ────────────────────────
+  cx.fillStyle='#484848'; cx.fillRect(RL,HT,CL-RL,HB-HT);
+  cx.strokeStyle='#222'; cx.lineWidth=2.5; cx.strokeRect(RL,HT,CL-RL,HB-HT);
+  // roof (slightly darker)
+  cx.fillStyle='#383838'; cx.fillRect(RL,HT,CL-RL,12);
+  cx.strokeStyle='#222'; cx.lineWidth=1.5; cx.strokeRect(RL,HT,CL-RL,12);
+  // blister on hood (faint)
+  cx.fillStyle='#3a3a3a'; cx.fillRect(RL+50,HT-14,80,16);
+  cx.strokeStyle='#222'; cx.lineWidth=1.5; cx.strokeRect(RL+50,HT-14,80,16);
+
+  // ── FADED YELLOW STRIPE ───────────────────────
+  cx.fillStyle='#5a5010'; cx.fillRect(RL,HT+40,RR-RL,14);
+  cx.strokeStyle='#1a1a00'; cx.lineWidth=1; cx.strokeRect(RL,HT+40,RR-RL,14);
+
+  // ── CAB — clearly lighter to show it's a loco ─
+  cx.fillStyle='#686868'; cx.fillRect(CL,CT,CR-CL,HB-CT);
+  cx.strokeStyle='#333'; cx.lineWidth=2; cx.strokeRect(CL,CT,CR-CL,HB-CT);
+  // cab roof (darker cap)
+  cx.fillStyle='#505050';
+  cx.beginPath(); cx.moveTo(CL-2,CT+4); cx.lineTo(CL+6,CT); cx.lineTo(CR-6,CT);
+  cx.lineTo(CR+2,CT+4); cx.lineTo(CR+2,CT+14); cx.lineTo(CL-2,CT+14); cx.closePath(); cx.fill();
+  // cab windows (dark, powered-off)
+  cx.fillStyle='#1a1a1a';
+  rr(cx,CL+6,CT+16,28,22,3); cx.fill();
+  rr(cx,CL+40,CT+16,24,22,3); cx.fill();
+  cx.strokeStyle='#444'; cx.lineWidth=1;
+  rr(cx,CL+6,CT+16,28,22,3); cx.stroke();
+  rr(cx,CL+40,CT+16,24,22,3); cx.stroke();
+  // black band below cab windows
+  cx.fillStyle='#282828'; cx.fillRect(CL,HT+54,CR-CL,12);
+
+  // ── SHORT NOSE ────────────────────────────────
+  cx.fillStyle='#383838'; cx.fillRect(CR,HT+20,RR-CR,HB-HT-20);
+  cx.strokeStyle='#1a1a1a'; cx.lineWidth=2; cx.strokeRect(CR,HT+20,RR-CR,HB-HT-20);
+  // headlights off
+  cx.fillStyle='#111'; rr(cx,RR-12,HT+24,10,8,3); cx.fill();
+  rr(cx,RR-12,HT+38,10,8,3); cx.fill();
+
+  // ── WARNING TRIANGLE ──────────────────────────
+  cx.fillStyle='rgba(255,200,0,0.85)';
+  cx.beginPath(); cx.moveTo(-60,HT+20); cx.lineTo(-36,HT+54); cx.lineTo(-84,HT+54); cx.closePath(); cx.fill();
+  cx.strokeStyle='#aa8800'; cx.lineWidth=1.5; cx.stroke();
+  cx.fillStyle='#111'; cx.font='bold 12px Arial'; cx.textAlign='center';
+  cx.fillText('!',-60,HT+50);
+
+  // label — skip when called from phase5 (caller draws label in screen coords)
+  if (!drawBrokenLoco._skipLabel) {
+    cx.fillStyle='rgba(180,20,20,0.88)'; rr(cx,-52,HT-20,104,18,4); cx.fill();
+    cx.fillStyle='#fff'; cx.font='bold 9px Arial'; cx.textAlign='center';
+    cx.fillText('רכבת משותקת', 0, HT-6);
+  }
+}
+
+function O(lw=2,col='#000'){cx.strokeStyle=col;cx.lineWidth=lw;} // outline helper
+function F(col){cx.fillStyle=col;}
+function FR(x,y,w,h,lw=2){cx.fillRect(x,y,w,h);cx.strokeStyle='#000';cx.lineWidth=lw;cx.strokeRect(x,y,w,h);}
+
+function drawLoco() {
+  // All coordinates: x=0 is train center, y=0 is rail level, facing RIGHT
+  // Body spans x: -190 (rear) to +190 (front nose)
+  // Long hood: -190 to +40
+  // Cab: +40 to +120 (taller)
+  // Short nose: +120 to +190
+
+  const RL=-190, RR=190;        // rear left, front right
+  const HT=-108;                // hood top
+  const HB=-16;                 // hood bottom (above frame)
+  const CT=-138;                // cab top
+  const CL=38,  CR=122;         // cab left/right
+  const SL=120, SR=185;         // short nose left/right
+
+  // ── FRAME / UNDERFRAME ─────────────────────
+  F('#1a1a1a'); cx.fillRect(RL-4,HB,RR-RL+8,18);
+  O(2,'#000'); cx.strokeRect(RL-4,HB,RR-RL+8,18);
+  // frame detail ribs
+  cx.strokeStyle='#2e2e2e'; cx.lineWidth=1;
+  for(let x=RL+20;x<RR;x+=35){cx.beginPath();cx.moveTo(x,HB);cx.lineTo(x,HB+18);cx.stroke();}
+  // fuel tank under frame
+  F('#151515'); rr(cx,RL+30,HB+4,200,12,4); cx.fill();
+  O(1.5,'#000'); rr(cx,RL+30,HB+4,200,12,4); cx.stroke();
+
+  // ── BOGIES (behind body) ────────────────────
+  drawBogie(-105,2,3);
+  drawBogie(82,  2,3);
+
+  // ── LONG HOOD BODY ──────────────────────────
+  // Main orange body
+  F('#e04018'); cx.fillRect(RL,HT,CL-RL,HB-HT);
+  O(2.5); cx.strokeRect(RL,HT,CL-RL,HB-HT);
+
+  // Roof of long hood (slightly darker + raised area in center)
+  F('#c03010'); cx.fillRect(RL,HT,CL-RL,12);
+  O(2,'#000'); cx.strokeRect(RL,HT,CL-RL,12);
+
+  // Dynamic brake blister (raised box on top of hood, 1/3 from rear)
+  const bx=RL+50, bw=80;
+  F('#b02808'); cx.fillRect(bx,HT-18,bw,20);
+  O(2,'#000'); cx.strokeRect(bx,HT-18,bw,20);
+  // blister vents
+  cx.strokeStyle='#8a1a04'; cx.lineWidth=1.5;
+  for(let vx=bx+8;vx<bx+bw-4;vx+=10){cx.beginPath();cx.moveTo(vx,HT-16);cx.lineTo(vx,HT-4);cx.stroke();}
+
+  // Yellow/cream horizontal stripe (full length)
+  const strY=HT+40, strH=14;
+  F('#f5e040'); cx.fillRect(RL,strY,RR-RL,strH);
+  O(1.5,'#000'); cx.strokeRect(RL,strY,RR-RL,strH);
+
+  // Black band above stripe (top of lower body)
+  F('#1c1c1c'); cx.fillRect(RL,strY+strH,CL-RL,12);
+  O(1.5,'#000'); cx.strokeRect(RL,strY+strH,CL-RL,12);
+
+  // Hood grilles (painted on long hood)
+  for(let i=0;i<5;i++){
+    const gx=RL+22+i*28, gy=HT+14, gh=22;
+    F('#0e0804'); cx.fillRect(gx,gy,22,gh);
+    O(1.5,'#000'); cx.strokeRect(gx,gy,22,gh);
+    cx.strokeStyle='#1e1208'; cx.lineWidth=0.8;
+    for(let j=1;j<5;j++){cx.beginPath();cx.moveTo(gx,gy+j*(gh/5));cx.lineTo(gx+22,gy+j*(gh/5));cx.stroke();}
+  }
+
+  // Sand dome on hood
+  F('#c83010');
+  cx.beginPath();cx.ellipse(RL+160,HT,14,8,0,Math.PI,0);cx.fill();
+  O(1.5,'#000');cx.beginPath();cx.ellipse(RL+160,HT,14,8,0,Math.PI,0);cx.stroke();
+
+  // Handrails on long hood (front and rear)
+  cx.strokeStyle='#e8e8e8'; cx.lineWidth=2.5;
+  cx.beginPath();cx.moveTo(RL+4,HB-8);cx.lineTo(RL+4,HT+28);cx.stroke();
+  cx.beginPath();cx.moveTo(CL-6,HB-8);cx.lineTo(CL-6,HT+28);cx.stroke();
+
+  // Walkway / steps on hood bottom
+  F('#9a2010'); cx.fillRect(RL,HB-10,CL-RL,10);
+  O(1.5,'#000'); cx.strokeRect(RL,HB-10,CL-RL,10);
+  cx.strokeStyle='rgba(0,0,0,0.25)'; cx.lineWidth=1;
+  for(let wx=RL+10;wx<CL;wx+=14){cx.beginPath();cx.moveTo(wx,HB-9);cx.lineTo(wx,HB-1);cx.stroke();}
+
+  // ── CAB ─────────────────────────────────────
+  // Cab body (taller than hood)
+  F('#e04018'); cx.fillRect(CL,CT,CR-CL,HB-CT);
+  O(2.5,'#000'); cx.strokeRect(CL,CT,CR-CL,HB-CT);
+
+  // Cab roof (angled)
+  F('#b02808');
+  cx.beginPath();
+  cx.moveTo(CL-2,CT+4); cx.lineTo(CL+6,CT); cx.lineTo(CR-6,CT); cx.lineTo(CR+2,CT+4);
+  cx.lineTo(CR+2,CT+14); cx.lineTo(CL-2,CT+14); cx.closePath(); cx.fill();
+  O(2,'#000');
+  cx.beginPath();
+  cx.moveTo(CL-2,CT+4); cx.lineTo(CL+6,CT); cx.lineTo(CR-6,CT); cx.lineTo(CR+2,CT+4);
+  cx.lineTo(CR+2,CT+14); cx.lineTo(CL-2,CT+14); cx.closePath(); cx.stroke();
+
+  // Air horn on cab roof
+  F('#888'); cx.fillRect(CL+18,CT-6,18,8); O(1,'#000'); cx.strokeRect(CL+18,CT-6,18,8);
+  for(let h=0;h<3;h++){F('#777');cx.beginPath();cx.arc(CL+22+h*7,CT-6,3,Math.PI,0);cx.fill();O(1,'#000');cx.beginPath();cx.arc(CL+22+h*7,CT-6,3,Math.PI,0);cx.stroke();}
+
+  // Yellow stripe on cab
+  F('#f5e040'); cx.fillRect(CL,strY,CR-CL,strH);
+  O(1.5,'#000'); cx.strokeRect(CL,strY,CR-CL,strH);
+
+  // Cab windows — large, blue-gray, white frame
+  // Front window (right side of cab)
+  const wFX=CR-28, wFY=CT+16, wFW=24, wFH=36;
+  F('#fff'); cx.fillRect(wFX-3,wFY-3,wFW+6,wFH+6); O(2,'#000'); cx.strokeRect(wFX-3,wFY-3,wFW+6,wFH+6);
+  F('#7ab8d8'); cx.fillRect(wFX,wFY,wFW,wFH); O(1.5,'#1a3a50'); cx.strokeRect(wFX,wFY,wFW,wFH);
+  F('rgba(255,255,255,0.4)'); cx.fillRect(wFX+1,wFY+1,wFW*0.4,wFH*0.3);
+  // center divider
+  cx.strokeStyle='#fff'; cx.lineWidth=1.5; cx.beginPath(); cx.moveTo(wFX+wFW/2,wFY); cx.lineTo(wFX+wFW/2,wFY+wFH); cx.stroke();
+
+  // Side windows x2
+  [[CL+6,CT+18,22,28],[CL+34,CT+18,22,28]].forEach(([wx,wy,ww,wh])=>{
+    F('#fff'); cx.fillRect(wx-2,wy-2,ww+4,wh+4); O(2,'#000'); cx.strokeRect(wx-2,wy-2,ww+4,wh+4);
+    F('#7ab8d8'); cx.fillRect(wx,wy,ww,wh); O(1.5,'#1a3a50'); cx.strokeRect(wx,wy,ww,wh);
+    F('rgba(255,255,255,0.35)'); cx.fillRect(wx+1,wy+1,ww*0.4,wh*0.3);
+  });
+
+  // Cab walkway/steps
+  F('#9a2010'); cx.fillRect(CL,HB-10,CR-CL,10); O(1.5,'#000'); cx.strokeRect(CL,HB-10,CR-CL,10);
+
+  // ── SHORT NOSE (front) ──────────────────────
+  // Angled nose shape
+  F('#e04018');
+  cx.beginPath();
+  cx.moveTo(SL,HT+8); cx.lineTo(SR-10,HT+22); cx.lineTo(SR,HT+35);
+  cx.lineTo(SR,HB); cx.lineTo(SL,HB); cx.closePath(); cx.fill();
+  O(2.5,'#000');
+  cx.beginPath();
+  cx.moveTo(SL,HT+8); cx.lineTo(SR-10,HT+22); cx.lineTo(SR,HT+35);
+  cx.lineTo(SR,HB); cx.lineTo(SL,HB); cx.closePath(); cx.stroke();
+
+  // Nose stripe
+  F('#f5e040');
+  cx.beginPath();
+  cx.moveTo(SL,strY); cx.lineTo(SR-5,strY+8); cx.lineTo(SR-5,strY+strH+6); cx.lineTo(SL,strY+strH); cx.closePath(); cx.fill();
+  O(1.5,'#000');
+  cx.beginPath();
+  cx.moveTo(SL,strY); cx.lineTo(SR-5,strY+8); cx.lineTo(SR-5,strY+strH+6); cx.lineTo(SL,strY+strH); cx.closePath(); cx.stroke();
+
+  // Nose walkway
+  F('#9a2010'); cx.fillRect(SL,HB-10,SR-SL,10); O(1.5,'#000'); cx.strokeRect(SL,HB-10,SR-SL,10);
+
+  // ── HEADLIGHTS (front, right side) ──────────
+  // Main headlight
+  F('#fff'); cx.beginPath(); cx.arc(SR-2,HT+50,9,0,Math.PI*2); cx.fill();
+  O(2,'#222'); cx.beginPath(); cx.arc(SR-2,HT+50,9,0,Math.PI*2); cx.stroke();
+  F('#ffffc0'); cx.beginPath(); cx.arc(SR-2,HT+50,6,0,Math.PI*2); cx.fill();
+  cx.shadowColor='#ffe'; cx.shadowBlur=16; F('#ffffa0');
+  cx.beginPath(); cx.arc(SR-2,HT+50,4,0,Math.PI*2); cx.fill(); cx.shadowBlur=0;
+  // Ditch light
+  F('#fff'); cx.beginPath(); cx.arc(SR,HB-5,5,0,Math.PI*2); cx.fill();
+  O(1.5,'#222'); cx.beginPath(); cx.arc(SR,HB-5,5,0,Math.PI*2); cx.stroke();
+
+  // Headlight beam forward (RIGHT)
+  const bg=cx.createLinearGradient(SR,HT+50,SR+220,HT+50);
+  bg.addColorStop(0,'rgba(255,255,200,0.2)'); bg.addColorStop(1,'rgba(255,255,200,0)');
+  cx.fillStyle=bg;
+  cx.beginPath(); cx.moveTo(SR,HT+42); cx.lineTo(SR+220,HT+10); cx.lineTo(SR+220,HT+90); cx.lineTo(SR,HT+58); cx.closePath(); cx.fill();
+
+  // ── FRONT BUFFER ────────────────────────────
+  F('#333'); cx.fillRect(SR,HB-20,12,16); O(1.5,'#000'); cx.strokeRect(SR,HB-20,12,16);
+  F('#555'); cx.fillRect(SR+1,HB-22,10,4); O(1,'#000'); cx.strokeRect(SR+1,HB-22,10,4);
+
+  // ── REAR COUPLER ────────────────────────────
+  F('#333'); cx.fillRect(RL-14,HB-18,14,12); O(1.5,'#000'); cx.strokeRect(RL-14,HB-18,14,12);
+
+  // ── EXHAUST STACKS (2) ──────────────────────
+  [[RL+45,HT-22,10,22],[RL+62,HT-18,10,18]].forEach(([ex,ey,ew,eh])=>{
+    F('#1a1a1a'); cx.fillRect(ex,ey,ew,eh); O(1.5,'#000'); cx.strokeRect(ex,ey,ew,eh);
+    F('#111'); cx.fillRect(ex-2,ey,ew+4,5); O(1,'#000'); cx.strokeRect(ex-2,ey,ew+4,5);
+  });
+
+  // ── NUMBER BOARD ────────────────────────────
+  F('#fff'); rr(cx,RL+85,HT+15,38,16,3); cx.fill();
+  O(1,'#000'); rr(cx,RL+85,HT+15,38,16,3); cx.stroke();
+  F('#111'); cx.font='bold 9px Arial'; cx.textAlign='center'; cx.fillText('M-03',RL+104,HT+27);
+}
+
+function drawBogie(bx,by,axles) {
+  // widen frame enough so r=20 wheels don't overlap (need >40px between centres)
+  const BW = axles===3 ? 108 : 70, BH=20;
+  // main bogie frame
+  F('#1e1e1e'); cx.fillRect(bx-BW/2,by-BH,BW,BH);
+  O(2,'#000'); cx.strokeRect(bx-BW/2,by-BH,BW,BH);
+  // inner frame detail
+  F('#2a2a2a'); cx.fillRect(bx-BW/2+3,by-BH+2,BW-6,BH-5);
+  O(1,'#111'); cx.strokeRect(bx-BW/2+3,by-BH+2,BW-6,BH-5);
+  // primary suspension springs
+  cx.strokeStyle='#444'; cx.lineWidth=2;
+  const sp3=axles===3?[-34,0,34]:[-28,28];
+  sp3.forEach(ox=>{cx.beginPath();cx.moveTo(bx+ox,by-BH);cx.lineTo(bx+ox,-BH/2-2);cx.stroke();});
+  // axles — evenly spaced within frame padding
+  const sp=(BW-20)/(axles-1);
+  for(let i=0;i<axles;i++) wheel(bx-BW/2+10+i*sp, by, 20);
+}
+
+function wheel(x,y,r) {
+  const rot=-(S.pos/(r*0.08))%(Math.PI*2);
+  // rail flange (slightly larger, dark)
+  F('#0c0c0c'); cx.beginPath(); cx.arc(x,y+3,r+3,0,Math.PI*2); cx.fill();
+  // wheel body
+  F('#2a2a2a'); cx.beginPath(); cx.arc(x,y,r,0,Math.PI*2); cx.fill();
+  O(2.5,'#000'); cx.beginPath(); cx.arc(x,y,r,0,Math.PI*2); cx.stroke();
+  // outer rim (lighter)
+  cx.strokeStyle='#666'; cx.lineWidth=2;
+  cx.beginPath(); cx.arc(x,y,r*0.88,0,Math.PI*2); cx.stroke();
+  // spokes
+  cx.strokeStyle='#444'; cx.lineWidth=1.8;
+  for(let i=0;i<6;i++){
+    const a=rot+i*Math.PI/3;
+    cx.beginPath();cx.moveTo(x+Math.cos(a)*3,y+Math.sin(a)*3);cx.lineTo(x+Math.cos(a)*(r-3),y+Math.sin(a)*(r-3));cx.stroke();
+  }
+  // hub
+  F('#888'); cx.beginPath(); cx.arc(x,y,4,0,Math.PI*2); cx.fill();
+  O(1,'#333'); cx.beginPath(); cx.arc(x,y,4,0,Math.PI*2); cx.stroke();
+  F('#aaa'); cx.beginPath(); cx.arc(x,y,2,0,Math.PI*2); cx.fill();
+  // axle rod
+  cx.strokeStyle='#555'; cx.lineWidth=3;
+  cx.beginPath(); cx.moveTo(x,y-r); cx.lineTo(x,y+r); cx.stroke();
+}
+
+function drawWagon(wx,def) {
+  const ty=grdY(wx);
+  const ang=Math.atan2(grdY(wx+12)-grdY(wx-12),24);
+  cx.save(); cx.translate(wx,ty); cx.rotate(ang);
+  const w=def.ww, h=def.wh;
+  const wT=-h, wB=-14;
+
+  // underframe
+  F('#181818'); cx.fillRect(-w/2-3,wB,w+6,16); O(2,'#000'); cx.strokeRect(-w/2-3,wB,w+6,16);
+
+  // body main color
+  F(def.c1); cx.fillRect(-w/2,wT,w,h); O(2.5,'#000'); cx.strokeRect(-w/2,wT,w,h);
+
+  // top panel (darker)
+  F(def.c2); cx.fillRect(-w/2,wT,w,10); O(1.5,'#000'); cx.strokeRect(-w/2,wT,w,10);
+
+  // yellow stripe
+  F('#f5e040'); cx.fillRect(-w/2,wT+h*0.45,w,10); O(1.5,'#000'); cx.strokeRect(-w/2,wT+h*0.45,w,10);
+
+  // side ribs / panels
+  cx.strokeStyle=def.c2; cx.lineWidth=1.5;
+  for(let p=1;p<5;p++){cx.beginPath();cx.moveTo(-w/2+p*(w/5),wT+10);cx.lineTo(-w/2+p*(w/5),wB);cx.stroke();}
+
+  // couplers
+  F('#555');
+  cx.fillRect(-w/2-12,wB-6,12,8); O(1.5,'#000'); cx.strokeRect(-w/2-12,wB-6,12,8);
+  cx.fillRect(w/2,wB-6,12,8);     cx.strokeRect(w/2,wB-6,12,8);
+
+  // bogies
+  drawBogie(-w/2+24,0,2);
+  drawBogie( w/2-24,0,2);
+  cx.restore();
+}
+
+// ══════════════════════════════════════════════════
+//  DASHBOARD — bottom 195px
+// ══════════════════════════════════════════════════
+function drawDash() {
+  const dy=DASH_Y;
+  // Panel
+  const pg=cx.createLinearGradient(0,dy,0,CH);
+  pg.addColorStop(0,'#2e2e2e'); pg.addColorStop(0.3,'#222'); pg.addColorStop(1,'#141414');
+  cx.fillStyle=pg; cx.fillRect(0,dy,CW,DASH_H);
+  cx.fillStyle='#3e3e3e'; cx.fillRect(0,dy,CW,2);
+  cx.fillStyle='#555'; cx.fillRect(0,dy,CW,1);
+  // rivets
+  for (let x=25;x<CW;x+=55) {
+    cx.fillStyle='#3a3a3a'; cx.beginPath(); cx.arc(x,dy+9,3.5,0,Math.PI*2); cx.fill();
+    cx.fillStyle='#555'; cx.beginPath(); cx.arc(x,dy+9,1.5,0,Math.PI*2); cx.fill();
+  }
+
+  // indicator lights
+  const lights=[
+    {x:310,on:S.notch>0&&S.airP>4.2,c:'#20ff40',l:'כוח'},
+    {x:348,on:S.airTarget<5.0&&S.airTarget>0,c:'#ffcc00',l:'בלם'},
+    {x:386,on:S.airTarget===0,c:'#ff2020',l:'חרום'},
+    {x:424,on:S.indBrake,c:'#ff8800',l:'עצמי'},
+    {x:462,on:S.autobrake,c:'#ff2020',l:'אוטו'},
+    {x:500,on:S.vel*3.6>S.spdLimit+3,c:'#ff3030',l:'מהיר'},
+  ];
+  lights.forEach(l=>{
+    cx.fillStyle=l.on?l.c:'#1a1a1a'; cx.beginPath(); cx.arc(l.x,dy+14,6,0,Math.PI*2); cx.fill();
+    cx.strokeStyle='#333'; cx.lineWidth=1; cx.beginPath(); cx.arc(l.x,dy+14,6,0,Math.PI*2); cx.stroke();
+    if(l.on){cx.shadowColor=l.c;cx.shadowBlur=12;cx.beginPath();cx.arc(l.x,dy+14,6,0,Math.PI*2);cx.fill();cx.shadowBlur=0;}
+    cx.fillStyle='#555'; cx.font='8px Arial'; cx.textAlign='center'; cx.fillText(l.l,l.x,dy+27);
+  });
+
+  // ── LEFT: brake lever ──────────────────────
+  drawBrakeLever(80, dy+DASH_H/2+8);
+
+  // ── GAUGES: speed (big), air, rpm ──────────
+  const kmh=S.vel*3.6;
+  drawGauge(300, dy+28, 65, kmh,    0,160,'km/h', '#e0e0e0','#20cc44','#f0c020','#ff2020', 100,130);
+  drawGauge(440, dy+25, 52, S.airP, 0,5.5,'BAR',  '#e0e0e0','#20cc44','#f0a000','#ff2020', 4.1,3.4);
+  drawGauge(570, dy+25, 52, S.rpm,  0,2000,'RPM', '#e0e0e0','#20cc44','#f0a000','#ff2020',1600,1800);
+
+  cx.fillStyle='#666'; cx.font='10px Arial'; cx.textAlign='center';
+  cx.fillText('מהירות',300,dy+DASH_H-8);
+  cx.fillText('לחץ אוויר',440,dy+DASH_H-8);
+  cx.fillText('סל"ד',570,dy+DASH_H-8);
+
+  // ── CONTROLS LEGEND — horizontal bar below gauges ─
+  const ctrlKeys=[
+    {k:'→', lbl:S.phase==='phase5'?'נוצ\' –':'נוצ\' +', col:'#58a6ff'},
+    {k:'←', lbl:S.phase==='phase5'?'נוצ\' +':'נוצ\' –', col:'#58a6ff'},
+    {k:'↑',  lbl:'בלם +0.3', col:'#3fb950'},
+    {k:'↓',  lbl:'בלם –0.3', col:'#3fb950'},
+    {k:'⎵ Space', lbl:'חירום 0 bar', col:'#f85149'},
+    {k:'⏎ Enter', lbl:'בלם עצמי',   col:'#f0a500'},
+  ];
+  const clx=130, cly=dy+148, clw=640, clh=38;
+  cx.fillStyle='rgba(8,8,8,0.82)'; rr(cx,clx,cly,clw,clh,7); cx.fill();
+  cx.strokeStyle='#2e2e2e'; cx.lineWidth=1; rr(cx,clx,cly,clw,clh,7); cx.stroke();
+  // title
+  cx.fillStyle='#444'; cx.font='bold 7px Arial'; cx.textAlign='left';
+  cx.fillText('פקדי נהיגה',clx+clw-52,cly+9);
+  const slot=clw/ctrlKeys.length;
+  ctrlKeys.forEach(({k,lbl,col},i)=>{
+    const kx=clx+i*slot, ky=cly+5, kw=slot-2, kh=28;
+    // key badge
+    cx.fillStyle='#1c1c1c'; rr(cx,kx+2,ky,38,kh,5); cx.fill();
+    cx.strokeStyle=col+'66'; cx.lineWidth=1.5; rr(cx,kx+2,ky,38,kh,5); cx.stroke();
+    cx.fillStyle=col; cx.font='bold 10px Arial'; cx.textAlign='center';
+    cx.fillText(k,kx+21,ky+kh/2+4);
+    // label
+    cx.fillStyle='#aaa'; cx.font='9px Arial'; cx.textAlign='left';
+    cx.fillText(lbl,kx+44,ky+kh/2+4);
+  });
+
+  // ── RIGHT: throttle lever ──────────────────
+  drawThrottleLever(800, dy+DASH_H/2+8);
+
+  // Safety system msg
+  if (S.safetyMsg) {
+    cx.fillStyle='rgba(200,20,20,0.9)';
+    rr(cx,CW/2-160,dy+DASH_H/2-14,320,28,6); cx.fill();
+    cx.fillStyle='#fff'; cx.font='bold 12px Arial'; cx.textAlign='center';
+    cx.fillText(S.safetyMsg, CW/2, dy+DASH_H/2+5);
+  }
+}
+
+function drawBrakeLever(cx2,cy) {
+  // housing
+  cx.fillStyle='#1e1e1e'; rr(cx,cx2-26,cy-60,52,128,10); cx.fill();
+  cx.strokeStyle='#3a3a3a'; cx.lineWidth=2; rr(cx,cx2-26,cy-60,52,128,10); cx.stroke();
+  // step marks: 5.0 (top=release) → 0 (bottom=emergency)
+  const steps=[5.0,4.5,4.0,3.5,3.0,2.5,2.0,1.5,1.0,0.5,0.0];
+  steps.forEach((v,i)=>{
+    const y=cy-50+i*10;
+    const active=Math.abs(S.airTarget-v)<0.15;
+    cx.fillStyle=active?'#fff':'#444'; cx.font=active?'bold 7px Arial':'7px Arial';
+    cx.textAlign='right'; cx.fillText(v.toFixed(1),cx2-28,y+3);
+    cx.fillStyle=active?'#fff':'#333'; cx.fillRect(cx2-26,y,6,1.5);
+  });
+  // arm angle: 5.0 bar = -0.55 (top), 0 bar = +0.55 (bottom)
+  const armAng = 0.55 - (S.airTarget/5.0)*1.1;
+  cx.save(); cx.translate(cx2,cy); cx.rotate(armAng);
+  cx.fillStyle='#333'; cx.fillRect(-5,-62,10,62);
+  cx.strokeStyle='#222'; cx.lineWidth=1; cx.strokeRect(-5,-62,10,62);
+  // handle color: green=release, yellow=service, red=emergency
+  const hc = S.airTarget>=4.8?'#10aa30':S.airTarget===0?'#bb1010':'#cc8800';
+  cx.fillStyle=hc; rr(cx,-12,-72,24,26,5); cx.fill();
+  cx.strokeStyle='#000'; cx.lineWidth=1.5; rr(cx,-12,-72,24,26,5); cx.stroke();
+  cx.restore();
+  // ind brake button
+  cx.fillStyle=S.indBrake?'#ff6600':'#2a2a2a';
+  rr(cx,cx2-16,cy+70,32,20,5); cx.fill();
+  cx.strokeStyle='#555'; cx.lineWidth=1.5; rr(cx,cx2-16,cy+70,32,20,5); cx.stroke();
+  cx.fillStyle=S.indBrake?'#fff':'#777'; cx.font='bold 8px Arial'; cx.textAlign='center';
+  cx.fillText('עצמי',cx2,cy+83);
+  cx.fillStyle='#555'; cx.font='10px Arial'; cx.fillText('בלם רכבת',cx2,cy+65);
+}
+
+function drawThrottleLever(cx2,cy) {
+  cx.fillStyle='#1e1e1e'; rr(cx,cx2-26,cy-65,52,128,10); cx.fill();
+  cx.strokeStyle='#3a3a3a'; cx.lineWidth=2; rr(cx,cx2-26,cy-65,52,128,10); cx.stroke();
+  for (let i=0;i<=8;i++){
+    const ny=cy+52-i*13;
+    cx.fillStyle=i===S.notch?'#f0a020':'#444';
+    cx.fillRect(cx2-26,ny,6,2);
+    cx.fillStyle=i===S.notch?'#f0a020':'#444';
+    cx.font=i===S.notch?'bold 8px Arial':'8px Arial'; cx.textAlign='left'; cx.fillText(i,cx2+22,ny+4);
+  }
+  const armAng=0.52-S.notch*0.13;
+  cx.save(); cx.translate(cx2,cy); cx.rotate(armAng);
+  cx.fillStyle='#333'; cx.fillRect(-5,-66,10,66);
+  cx.strokeStyle='#222'; cx.lineWidth=1; cx.strokeRect(-5,-66,10,66);
+  cx.fillStyle='#cc4010'; cx.beginPath(); cx.arc(0,-74,14,0,Math.PI*2); cx.fill();
+  cx.fillStyle='#ee5520'; cx.beginPath(); cx.arc(-3,-77,9,0,Math.PI*2); cx.fill();
+  cx.strokeStyle='#882808'; cx.lineWidth=1.5; cx.beginPath(); cx.arc(0,-74,14,0,Math.PI*2); cx.stroke();
+  cx.restore();
+  cx.fillStyle='#555'; cx.font='10px Arial'; cx.textAlign='center'; cx.fillText('משנק',cx2,cy+72);
+}
+
+function drawGauge(gcx,gcy,r,val,min,max,unit,face,cN,cW,cD,wAt,dAt) {
+  const sa=Math.PI*0.8,ea=Math.PI*2.2,range=ea-sa;
+  const rat=Math.max(0,Math.min(1,(val-min)/(max-min)));
+  const va=sa+rat*range;
+  const col=val>=dAt?cD:val>=wAt?cW:cN;
+  // outer
+  cx.fillStyle='#111'; cx.beginPath(); cx.arc(gcx,gcy,r+8,0,Math.PI*2); cx.fill();
+  cx.strokeStyle='#555'; cx.lineWidth=2; cx.beginPath(); cx.arc(gcx,gcy,r+8,0,Math.PI*2); cx.stroke();
+  cx.strokeStyle='#2a2a2a'; cx.lineWidth=2; cx.beginPath(); cx.arc(gcx,gcy,r+5,0,Math.PI*2); cx.stroke();
+  // face
+  const fg=cx.createRadialGradient(gcx-r*0.2,gcy-r*0.2,0,gcx,gcy,r);
+  fg.addColorStop(0,'#2e2e2e'); fg.addColorStop(1,'#181818');
+  cx.fillStyle=fg; cx.beginPath(); cx.arc(gcx,gcy,r,0,Math.PI*2); cx.fill();
+  // colored zone arcs
+  function arc(f,t,c){ const lw=r*0.18; cx.strokeStyle=c; cx.lineWidth=lw; cx.lineCap='round'; cx.beginPath(); cx.arc(gcx,gcy,r*0.8,sa+f*range,sa+t*range); cx.stroke(); }
+  const wr=(wAt-min)/(max-min), dr=(dAt-min)/(max-min);
+  arc(0,wr,'#0a2a0a'); arc(wr,dr,'#2a1a00'); arc(dr,1,'#2a0000');
+  // active arc
+  if(rat>0){ cx.strokeStyle=col; cx.lineWidth=r*0.16; cx.lineCap='round'; cx.beginPath(); cx.arc(gcx,gcy,r*0.8,sa,va); cx.stroke(); }
+  // ticks
+  for(let i=0;i<=10;i++){
+    const a=sa+(i/10)*range, big=i%5===0;
+    cx.strokeStyle=big?'#aaa':'#444'; cx.lineWidth=big?2:1;
+    cx.beginPath(); cx.moveTo(gcx+Math.cos(a)*(r*(big?0.6:0.72)),gcy+Math.sin(a)*(r*(big?0.6:0.72)));
+    cx.lineTo(gcx+Math.cos(a)*(r*0.9),gcy+Math.sin(a)*(r*0.9)); cx.stroke();
+    if(big){ cx.fillStyle='#888'; cx.font=`${r*0.2}px Arial`; cx.textAlign='center';
+      cx.fillText(Math.round(min+(i/10)*(max-min)),gcx+Math.cos(a)*(r*0.48),gcy+Math.sin(a)*(r*0.48)+3); }
+  }
+  // needle
+  cx.save(); cx.translate(gcx,gcy); cx.rotate(va);
+  cx.fillStyle='#e0e0e0';
+  cx.beginPath(); cx.moveTo(-2.5,0); cx.lineTo(0,-r*0.78); cx.lineTo(2.5,0); cx.closePath(); cx.fill();
+  cx.fillStyle=col; cx.beginPath(); cx.moveTo(-1,0); cx.lineTo(0,-r*0.78); cx.lineTo(1,0); cx.closePath(); cx.fill();
+  cx.restore();
+  cx.fillStyle='#333'; cx.beginPath(); cx.arc(gcx,gcy,r*0.1,0,Math.PI*2); cx.fill();
+  cx.fillStyle='#555'; cx.beginPath(); cx.arc(gcx,gcy,r*0.06,0,Math.PI*2); cx.fill();
+  // value + unit
+  cx.fillStyle=col; cx.font=`bold ${r*0.28}px monospace`; cx.textAlign='center';
+  cx.fillText(val<10?val.toFixed(1):Math.round(val),gcx,gcy+r*0.38);
+  cx.fillStyle='#555'; cx.font=`${r*0.21}px Arial`; cx.fillText(unit,gcx,gcy+r*0.56);
+}
+
+// ══════════════════════════════════════════════════
+//  HUD (scene overlay)
+// ══════════════════════════════════════════════════
+function drawHUD() {
+  const kmh=S.vel*3.6;
+
+  // ── phase 5 HUD ───────────────────────────────
+  if (S.phase==='phase5') {
+    cx.fillStyle='rgba(20,100,60,0.88)'; rr(cx,CW/2-270,4,540,26,6); cx.fill();
+    cx.fillStyle='#fff'; cx.font='bold 12px Arial'; cx.textAlign='center';
+    cx.fillText('שלב 5 — חילוץ הרכבת  |  מהירות מקסימלית: 80 קמ"ש  |  עצור במפגש כביש-מסילה (תקנה 100)',CW/2,21);
+
+    // progress bar 0→650m
+    const bx=130,by=36,bw=640,bh=10;
+    cx.fillStyle='rgba(0,0,0,0.4)'; rr(cx,bx-4,by-4,bw+8,bh+8,6); cx.fill();
+    cx.fillStyle='#2a2a2a'; rr(cx,bx,by,bw,bh,4); cx.fill();
+    const progPx=Math.min(bw,S.pos/650*bw);
+    cx.fillStyle='#3fb950'; rr(cx,bx,by,progPx,bh,4); cx.fill();
+    // crossing marker at 450m
+    const mCross=bx+(450/650)*bw;
+    cx.fillStyle=S.p5crossingDone?'#3fb950':'#f85149';
+    cx.beginPath(); cx.arc(mCross,by+bh/2,7,0,Math.PI*2); cx.fill();
+    cx.fillStyle='#fff'; cx.font='bold 7px Arial'; cx.textAlign='center'; cx.fillText('🚧',mCross,by+bh/2+3);
+    // end marker
+    const mEnd=bx+bw;
+    cx.fillStyle='#888'; cx.beginPath(); cx.arc(mEnd,by+bh/2,7,0,Math.PI*2); cx.fill();
+    cx.fillStyle='#fff'; cx.font='bold 7px Arial'; cx.textAlign='center'; cx.fillText('🏁',mEnd,by+bh/2+3);
+
+    // distance readout
+    const targetPos=!S.p5crossingDone?450:650;
+    const distLeft=Math.max(0,Math.round(targetPos-S.pos));
+    cx.fillStyle='rgba(0,0,0,0.55)'; rr(cx,CW-118,54,108,28,6); cx.fill();
+    cx.fillStyle='#fff'; cx.font='bold 13px Arial'; cx.textAlign='center';
+    cx.fillText(distLeft+(!S.p5crossingDone?'m למפגש':'m לסיום'),CW-64,71);
+
+    // crossing wait timer or speed box
+    if (!S.p5crossingDone && S.p5crossingWait>=0) {
+      const waited=Math.min(20,S.p5crossingWait);
+      const timerOk=waited>=20;
+      cx.fillStyle=timerOk?'rgba(20,180,50,0.9)':'rgba(180,100,0,0.92)';
+      rr(cx,CW-118,86,108,44,6); cx.fill();
+      cx.fillStyle='#fff'; cx.font='bold 17px monospace'; cx.textAlign='center';
+      cx.fillText(waited.toFixed(1)+' / 20s',CW-64,107);
+      cx.fillStyle='rgba(255,255,255,0.7)'; cx.font='9px Arial';
+      cx.fillText('זמן עצירה במחסום',CW-64,122);
+    } else {
+      const limitOk=kmh<=S.spdLimit+0.5;
+      cx.fillStyle=limitOk?'rgba(20,180,50,0.9)':'rgba(220,20,20,0.9)';
+      rr(cx,CW-118,86,108,26,6); cx.fill();
+      cx.fillStyle='#fff'; cx.font='bold 14px Arial'; cx.textAlign='center';
+      cx.fillText(`${Math.round(kmh)} קמ"ש / ${S.spdLimit}`,CW-64,103);
+    }
+
+    if(S.safetyMsg){
+      cx.fillStyle='rgba(20,160,60,0.9)'; rr(cx,CW/2-180,DASH_Y-30,360,28,6); cx.fill();
+      cx.fillStyle='#fff'; cx.font='bold 12px Arial'; cx.textAlign='center';
+      cx.fillText(S.safetyMsg,CW/2,DASH_Y-11);
+    }
+    cx.fillStyle='rgba(0,0,0,0.4)'; rr(cx,10,SCENE_H-26,210,20,5); cx.fill();
+    cx.fillStyle='#444'; cx.font='10px Arial'; cx.textAlign='right';
+    cx.fillText(`🚦 ${Math.round(S.scores.comply)}%   🛡️ ${Math.round(S.scores.safety)}%`,216,SCENE_H-10);
+    return;
+  }
+
+  // ── phase 4 HUD ───────────────────────────────
+  if (S.phase==='phase4') {
+    // top banner
+    const bannerCol = S.p4stage==='approach'?'rgba(20,80,160,0.88)':'rgba(160,60,0,0.88)';
+    cx.fillStyle=bannerCol; rr(cx,CW/2-270,4,540,26,6); cx.fill();
+    cx.fillStyle='#fff'; cx.font='bold 12px Arial'; cx.textAlign='center';
+    const bannerTxt = S.p4stage==='approach'?`שלב 4 — גישה לרכבת המשותקת  |  מהירות מקסימלית: 60 קמ"ש`
+                    : S.p4stage==='coupling'||S.p4stage==='coupled'?`גישה סופית לחיבור  |  מהירות מקסימלית: 10 קמ"ש`
+                    : `גישה אטית — 100 מטר לעוזר הנהג  |  מקסימום: 10 קמ"ש`;
+    cx.fillText(bannerTxt,CW/2,21);
+
+    // progress bar — approach: 0→800, slow: 800→1500, coupling: 1500→1570
+    const bx=130,by=36,bw=640,bh=10;
+    cx.fillStyle='rgba(0,0,0,0.4)'; rr(cx,bx-4,by-4,bw+8,bh+8,6); cx.fill();
+    cx.fillStyle='#2a2a2a'; rr(cx,bx,by,bw,bh,4); cx.fill();
+
+    // draw markers: 800m stop and 1500m flag
+    const toScr=(wpos)=>bx+Math.min(1,wpos/1570)*bw;
+    const m800=toScr(800), m1500=toScr(1500), mEnd=toScr(1570);
+
+    // fill progress
+    const progPx=Math.min(bw,Math.min(1,S.pos/1570)*bw);
+    const pCol=S.p4stage==='approach'?'#58a6ff':S.p4stage==='slow'?'#f0a500':'#3fb950';
+    cx.fillStyle=pCol; rr(cx,bx,by,progPx,bh,4); cx.fill();
+
+    // 800m stop marker
+    cx.fillStyle=S.pos>=800?'#3fb950':'#f85149';
+    cx.beginPath(); cx.arc(m800,by+bh/2,7,0,Math.PI*2); cx.fill();
+    cx.fillStyle='#fff'; cx.font='bold 7px Arial'; cx.textAlign='center'; cx.fillText('⛔',m800,by+bh/2+3);
+
+    // 1500m flag marker
+    cx.fillStyle=S.pos>=1500?'#3fb950':'#f0a500';
+    cx.beginPath(); cx.arc(m1500,by+bh/2,7,0,Math.PI*2); cx.fill();
+    cx.fillStyle='#fff'; cx.font='bold 7px Arial'; cx.textAlign='center'; cx.fillText('🚩',m1500,by+bh/2+3);
+
+    // end (broken train) marker
+    cx.fillStyle='#888'; cx.beginPath(); cx.arc(mEnd,by+bh/2,7,0,Math.PI*2); cx.fill();
+    cx.fillStyle='#fff'; cx.font='bold 7px Arial'; cx.textAlign='center'; cx.fillText('🚂',mEnd,by+bh/2+3);
+
+    // distance readout
+    // distance readout — in slow stage show crossing distance if not done yet
+    const showCrossing = S.p4stage==='slow' && !S.crossingDone && S.pos<1150;
+    const targetPos = showCrossing ? 1140
+                    : S.p4stage==='approach' ? 800
+                    : S.p4stage==='slow' ? 1470 : 1558;
+    const distLeft = Math.max(0,Math.round(targetPos-S.pos));
+    cx.fillStyle='rgba(0,0,0,0.55)'; rr(cx,CW-118,54,108,28,6); cx.fill();
+    cx.fillStyle='#fff'; cx.font='bold 13px Arial'; cx.textAlign='center';
+    const distLabel = showCrossing ? 'm למחסום'
+                    : S.p4stage==='approach' ? 'm לנקודת עצירה'
+                    : S.p4stage==='slow' ? 'm לעוזר הנהג' : 'm לחיבור';
+    cx.fillText(distLeft+distLabel, CW-64, 71);
+
+    // crossing wait timer (shown when stopped at crossing zone)
+    if (S.p4stage==='slow' && !S.crossingDone && S.crossingWait>=0) {
+      const waited = Math.min(20, S.crossingWait);
+      const timerOk = waited>=20;
+      cx.fillStyle=timerOk?'rgba(20,180,50,0.9)':'rgba(180,100,0,0.92)';
+      rr(cx,CW-118,86,108,44,6); cx.fill();
+      cx.fillStyle='#fff'; cx.font='bold 17px monospace'; cx.textAlign='center';
+      cx.fillText(waited.toFixed(1)+' / 20s', CW-64, 107);
+      cx.fillStyle='rgba(255,255,255,0.7)'; cx.font='9px Arial';
+      cx.fillText('זמן עצירה במחסום', CW-64, 122);
+    } else {
+      // speed box (not shown when crossing timer is active)
+      const limitOk=kmh<=S.spdLimit+0.5;
+      cx.fillStyle=limitOk?'rgba(20,180,50,0.9)':'rgba(220,20,20,0.9)';
+      rr(cx,CW-118,86,108,26,6); cx.fill();
+      cx.fillStyle='#fff'; cx.font='bold 14px Arial'; cx.textAlign='center';
+      cx.fillText(`${Math.round(kmh)} קמ"ש / ${S.spdLimit}`,CW-64,103);
+    }
+
+    // safety msg
+    if(S.safetyMsg){
+      cx.fillStyle='rgba(200,100,0,0.9)'; rr(cx,CW/2-180,DASH_Y-30,360,28,6); cx.fill();
+      cx.fillStyle='#fff'; cx.font='bold 12px Arial'; cx.textAlign='center';
+      cx.fillText(S.safetyMsg,CW/2,DASH_Y-11);
+    }
+    // score
+    cx.fillStyle='rgba(0,0,0,0.4)'; rr(cx,10,SCENE_H-26,210,20,5); cx.fill();
+    cx.fillStyle='#444'; cx.font='10px Arial'; cx.textAlign='right';
+    cx.fillText(`🚦 ${Math.round(S.scores.comply)}%   🛡️ ${Math.round(S.scores.safety)}%`,216,SCENE_H-10);
+    return;
+  }
+
+  // ── rescue phase HUD ──────────────────────────
+  if (S.phase==='rescue') {
+    // note banner at top
+    cx.fillStyle='rgba(20,80,160,0.88)';
+    rr(cx,CW/2-260,4,520,26,6); cx.fill();
+    cx.fillStyle='#fff'; cx.font='bold 12px Arial'; cx.textAlign='center';
+    cx.fillText('⚠  וודא שהקטר מסוגל למשוך את משקל הרכבת  |  מהירות מקסימלית: 80 קמ"ש',CW/2,21);
+    // progress bar to station
+    const bx=130,by=36,bw=640,bh=10;
+    cx.fillStyle='rgba(0,0,0,0.4)'; rr(cx,bx-4,by-4,bw+8,bh+8,6); cx.fill();
+    cx.fillStyle='#2a2a2a'; rr(cx,bx,by,bw,bh,4); cx.fill();
+    const prog=Math.min(1,S.pos/1200);
+    cx.fillStyle='#58a6ff'; rr(cx,bx,by,bw*prog,bh,4); cx.fill();
+    cx.fillStyle='#aaa'; cx.beginPath(); cx.arc(bx,by+bh/2,6,0,Math.PI*2); cx.fill();
+    cx.fillStyle='#f0a500'; cx.beginPath(); cx.arc(bx+bw,by+bh/2,8,0,Math.PI*2); cx.fill();
+    cx.fillStyle='#111'; cx.font='bold 7px Arial'; cx.textAlign='center'; cx.fillText('🚉',bx+bw,by+bh/2+3);
+    // distance to station
+    const dist=Math.max(0,Math.round(1200-S.pos));
+    cx.fillStyle='rgba(0,0,0,0.55)'; rr(cx,CW-110,54,100,28,6); cx.fill();
+    cx.fillStyle='#58a6ff'; cx.font='bold 13px Arial'; cx.textAlign='center';
+    cx.fillText(dist+'m לתחנה',CW-60,71);
+    // speed indicator
+    const ok=kmh<=83;
+    cx.fillStyle=ok?'rgba(20,180,50,0.9)':'rgba(220,20,20,0.9)';
+    rr(cx,CW-110,86,100,26,6); cx.fill();
+    cx.fillStyle='#fff'; cx.font='bold 14px Arial'; cx.textAlign='center';
+    cx.fillText(Math.round(kmh)+' קמ"ש',CW-60,103);
+    // score mini
+    cx.fillStyle='rgba(0,0,0,0.4)'; rr(cx,10,SCENE_H-26,210,20,5); cx.fill();
+    cx.fillStyle='#444'; cx.font='10px Arial'; cx.textAlign='right';
+    cx.fillText(`🚦 ${Math.round(S.scores.comply)}%   🛡️ ${Math.round(S.scores.safety)}%`,216,SCENE_H-10);
+    if(S.safetyMsg){
+      cx.fillStyle='rgba(200,20,20,0.9)'; rr(cx,CW/2-160,DASH_Y-30,320,28,6); cx.fill();
+      cx.fillStyle='#fff'; cx.font='bold 12px Arial'; cx.textAlign='center';
+      cx.fillText(S.safetyMsg,CW/2,DASH_Y-11);
+    }
+    return;
+  }
+
+  // ── normal phase HUD ──────────────────────────
+  // progress bar
+  const bx=130,by=14,bw=640,bh=10;
+  cx.fillStyle='rgba(0,0,0,0.4)'; rr(cx,bx-4,by-4,bw+8,bh+8,6); cx.fill();
+  cx.fillStyle='#2a2a2a'; rr(cx,bx,by,bw,bh,4); cx.fill();
+  const prog=Math.min(1,S.pos/2200);
+  cx.fillStyle='#18a030'; rr(cx,bx,by,bw*prog,bh,4); cx.fill();
+  [1500/2200,2000/2200].forEach(p=>{
+    cx.fillStyle=S.pos>=p*2200?'#18a030':'#aaa';
+    cx.beginPath(); cx.arc(bx+p*bw,by+bh/2,7,0,Math.PI*2); cx.fill();
+    cx.strokeStyle='rgba(255,255,255,0.6)'; cx.lineWidth=1.5;
+    cx.beginPath(); cx.arc(bx+p*bw,by+bh/2,7,0,Math.PI*2); cx.stroke();
+  });
+  cx.fillStyle='#aaa'; cx.beginPath(); cx.arc(bx,by+bh/2,6,0,Math.PI*2); cx.fill();
+  cx.beginPath(); cx.arc(bx+bw,by+bh/2,6,0,Math.PI*2); cx.fill();
+
+  // icons top-left
+  drawIcon(14,10,'👷',30,'rgba(20,80,160,0.8)');
+  drawIcon(52,10,S.faultOn?'⚡':'🔋',30,S.faultOn?'rgba(200,100,0,0.85)':'rgba(0,0,0,0.4)');
+
+  // top-right: distance + limit
+  const next=TRIGS.find(t=>!t.done);
+  if (next) {
+    const dist=Math.max(0,Math.round(next.pos-S.pos));
+    cx.fillStyle='rgba(0,0,0,0.55)'; rr(cx,CW-118,6,110,66,8); cx.fill();
+    cx.fillStyle='#ccc'; cx.font='bold 13px Arial'; cx.textAlign='center';
+    cx.fillText(dist+'m', CW-63, 26);
+    // speed limit sign
+    cx.fillStyle='#fff'; cx.beginPath(); cx.arc(CW-90,50,16,0,Math.PI*2); cx.fill();
+    cx.strokeStyle='#cc0000'; cx.lineWidth=4; cx.beginPath(); cx.arc(CW-90,50,16,0,Math.PI*2); cx.stroke();
+    cx.fillStyle='#cc0000'; cx.font=`bold ${S.spdLimit>=100?9:11}px Arial`; cx.textAlign='center';
+    cx.fillText(S.spdLimit,CW-90,54);
+    // current speed vs limit
+    const ok=kmh<=S.spdLimit+3;
+    cx.fillStyle=ok?'rgba(20,180,50,0.9)':'rgba(220,20,20,0.9)';
+    rr(cx,CW-72,36,54,26,6); cx.fill();
+    cx.fillStyle='#fff'; cx.font='bold 14px Arial'; cx.textAlign='center';
+    cx.fillText(Math.round(kmh)+' ↑',CW-45,53);
+  }
+
+  // fault banner
+  if (S.faultOn&&S.phase==='fault') {
+    const fl=Math.floor(Date.now()/400)%2===0;
+    cx.fillStyle=fl?'rgba(200,20,20,0.93)':'rgba(130,10,10,0.9)';
+    rr(cx,CW/2-240,SCENE_H/2-32,480,58,12); cx.fill();
+    cx.fillStyle='#fff'; cx.font='bold 16px Arial'; cx.textAlign='center';
+    cx.fillText('⚡  תקלת הארקה',CW/2,SCENE_H/2+6);
+  }
+  if (S.phase==='stopped') {
+    cx.fillStyle='rgba(0,0,0,0.6)'; cx.fillRect(0,SCENE_H/2-30,CW,55);
+    cx.fillStyle='#f0a500'; cx.font='bold 16px Arial'; cx.textAlign='center';
+    cx.fillText('🔴  הרכבת עצרה — מתחבר לאתת...',CW/2,SCENE_H/2+8);
+  }
+  // score mini
+  cx.fillStyle='rgba(0,0,0,0.4)'; rr(cx,10,SCENE_H-26,210,20,5); cx.fill();
+  cx.fillStyle='#444'; cx.font='10px Arial'; cx.textAlign='right';
+  cx.fillText(`🚦 ${Math.round(S.scores.comply)}%   🛡️ ${Math.round(S.scores.safety)}%`,216,SCENE_H-10);
+}
+
+function drawIcon(x,y,icon,sz,bg){
+  cx.fillStyle=bg; rr(cx,x,y,sz,sz,6); cx.fill();
+  cx.font=`${sz*0.54}px Arial`; cx.textAlign='center'; cx.fillText(icon,x+sz/2,y+sz*0.72);
+}
+
+// ══════════════════════════════════════════════════
+//  TRIVIA — תקלת הארקה
+// ══════════════════════════════════════════════════
+const Q1_OPTS=[
+  {t:'גנרטור ראשי',      ok:true},
+  {t:'מנועי הסעה',       ok:true},
+  {t:'בלם דינמי',        ok:true},
+  {t:'מפוח אנרציאלי',   ok:false},
+  {t:'מדחס אוויר',      ok:false},
+];
+let q1sel=[false,false,false,false,false];
+let q1attempt=0;
+
+function startTrivia(){S.phase='trivia';q1sel=[false,false,false,false,false];q1attempt=0;showFaultCard();}
+
+function ov(){return document.getElementById('ov');}
+function ob(){return document.getElementById('ob');}
+function showFaultCard(){
+  ov().style.display='flex';
+  ob().innerHTML=`
+    <div style="text-align:center;">
+      <div style="font-size:2rem;">⚡</div>
+      <div style="color:#ff4040;font-size:1.15rem;font-weight:700;margin:6px 0;">תקלת הארקה — GFD</div>
+    </div>
+    <div style="color:#8b949e;font-size:0.88rem;line-height:1.7;background:#0d1117;padding:12px 14px;border-radius:8px;border-right:3px solid #ff4040;">
+      מערכת GFD (Ground Fault Detection) זיהתה תקלת הארקה.<br>
+      הסחיבה נותקה אוטומטית. הרכבת עצרה בשטח פתוח.
+    </div>
+    <button onclick="showQ1()" style="background:#f0a500;color:#000;border:none;border-radius:8px;padding:11px;font-weight:700;cursor:pointer;font-size:0.95rem;">הבנתי — המשך לשאלות</button>`;
+}
+
+function showQ1(feedback){
+  const nums=['1','2','3','4','5'];
+  ov().style.display='flex';
+  ob().innerHTML=`
+    <div style="display:flex;align-items:center;gap:10px;">
+      <span style="background:#f0a500;color:#000;border-radius:6px;padding:3px 10px;font-weight:700;font-size:0.75rem;">שאלה 1/2 ${q1attempt>0?'— ניסיון שני':''}
+      </span>
+      <span style="color:#f0a500;font-weight:700;">גורמי תקלת הארקה</span>
+    </div>
+    <div style="color:#e6edf3;font-size:0.95rem;font-weight:600;">מה יכולים להיות הגורמים לתקלת הארקה?<br><span style="color:#8b949e;font-size:0.8rem;font-weight:400;">בחר את כל התשובות הנכונות (ייתכן יותר מאחת)</span></div>
+    ${feedback?`<div id="q1fb" style="background:rgba(248,81,73,0.1);border:1px solid #f85149;border-radius:8px;padding:10px;color:#f85149;font-size:0.84rem;">❌ ${feedback}</div>`:''}
+    <div style="display:flex;flex-direction:column;gap:8px;" id="q1opts">
+      ${Q1_OPTS.map((o,i)=>`
+        <div onclick="toggleQ1(${i})" id="q1o${i}" style="background:#21262d;border:2px solid ${q1sel[i]?'#58a6ff':'#30363d'};border-radius:8px;padding:10px 14px;cursor:pointer;display:flex;gap:12px;align-items:center;font-size:0.88rem;transition:border-color .15s;">
+          <div id="q1cb${i}" style="width:22px;height:22px;border-radius:5px;background:${q1sel[i]?'#58a6ff':'#30363d'};display:flex;align-items:center;justify-content:center;font-weight:700;font-size:0.85rem;flex-shrink:0;color:${q1sel[i]?'#000':'#888'};">${q1sel[i]?'✓':nums[i]}</div>
+          ${o.t}
+        </div>`).join('')}
+    </div>
+    <button onclick="submitQ1()" style="background:#238636;color:#fff;border:none;border-radius:8px;padding:11px;font-weight:700;cursor:pointer;font-size:0.95rem;">אישור בחירה ✓</button>`;
+}
+
+function toggleQ1(i){
+  q1sel[i]=!q1sel[i];
+  const el=document.getElementById('q1o'+i);
+  const cb=document.getElementById('q1cb'+i);
+  el.style.borderColor=q1sel[i]?'#58a6ff':'#30363d';
+  el.style.background=q1sel[i]?'rgba(88,166,255,0.08)':'#21262d';
+  cb.style.background=q1sel[i]?'#58a6ff':'#30363d';
+  cb.style.color=q1sel[i]?'#000':'#888';
+  cb.textContent=q1sel[i]?'✓':String(i+1);
+  // clear any error feedback when user modifies selection
+  const fb=document.getElementById('q1fb');
+  if(fb) fb.style.display='none';
+}
+
+function submitQ1(){
+  const correct=Q1_OPTS.every((o,i)=>o.ok===q1sel[i]);
+  if(correct){
+    S.scores.safety=Math.min(100,S.scores.safety+(q1attempt===0?10:5));
+    showQ1Reveal(true);
+  } else if(q1attempt===0){
+    q1attempt=1;
+    S.scores.safety=Math.max(0,S.scores.safety-8);
+    showQ1('לא כל הבחירות נכונות — נסה שוב.');
+  } else {
+    S.scores.safety=Math.max(0,S.scores.safety-15);
+    showQ1Reveal(false);
+  }
+}
+
+function showQ1Reveal(passed){
+  ob().innerHTML=`
+    <div style="text-align:center;">
+      <div style="font-size:1.5rem;">${passed?'✅':'📋'}</div>
+      <div style="color:${passed?'#3fb950':'#f0a500'};font-weight:700;font-size:1rem;margin:6px 0;">${passed?'נכון!':'התשובה הנכונה:'}</div>
+    </div>
+    <div style="background:#0d1117;border:1px solid #30363d;border-radius:8px;padding:12px;font-size:0.87rem;color:#8b949e;line-height:1.7;">
+      הגורמים האפשריים לתקלת הארקה:<br>
+      ✅ <strong style="color:#e6edf3;">גנרטור ראשי</strong> — מקור הארקה השכיח ביותר<br>
+      ✅ <strong style="color:#e6edf3;">מנועי הסעה</strong> — בידוד פגום בלחות<br>
+      ✅ <strong style="color:#e6edf3;">בלם דינמי</strong> — התנגדות גריד<br>
+      ❌ מפוח אנרציאלי — לא מקור הארקה<br>
+      ❌ מדחס אוויר — לא מקור הארקה
+    </div>
+    <div style="background:#0d1117;border:1px solid #58a6ff;border-radius:8px;padding:12px;font-size:0.88rem;color:#58a6ff;">
+      🔍 <strong>המערכת מגלה:</strong> התקלה נמצאת ב<strong>גנרטור הראשי</strong>.
+    </div>
+    <button onclick="showQ2()" style="background:#f0a500;color:#000;border:none;border-radius:8px;padding:11px;font-weight:700;cursor:pointer;font-size:0.95rem;">המשך — מה עושים עכשיו? ←</button>`;
+}
+
+function showQ2(){
+  ov().style.display='flex';
+  ob().innerHTML=`
+    <div style="display:flex;align-items:center;gap:10px;">
+      <span style="background:#f0a500;color:#000;border-radius:6px;padding:3px 10px;font-weight:700;font-size:0.75rem;">שאלה 2/2</span>
+      <span style="color:#f0a500;font-weight:700;">מה עושים עכשיו?</span>
+    </div>
+    <div style="color:#8b949e;font-size:0.87rem;line-height:1.6;background:#0d1117;padding:10px 14px;border-radius:8px;border-right:3px solid #58a6ff;">
+      התקלה היא בגנרטור הראשי. הסחיבה מנותקת. הרכבת עומדת בשטח. מה הצעד הבא?
+    </div>
+    <div style="display:flex;flex-direction:column;gap:10px;">
+      <div onclick="ansQ2(false)" style="background:#21262d;border:2px solid #30363d;border-radius:8px;padding:14px;cursor:pointer;display:flex;gap:12px;align-items:center;font-size:0.9rem;" onmouseover="this.style.borderColor='#58a6ff'" onmouseout="this.style.borderColor='#30363d'">
+        <div style="width:28px;height:28px;border-radius:6px;background:#30363d;display:flex;align-items:center;justify-content:center;font-weight:700;flex-shrink:0;">1</div>
+        מנסה לתפעל — להפעיל מחדש את הגנרטור ולנסות להמשיך
+      </div>
+      <div onclick="ansQ2(true)" style="background:#21262d;border:2px solid #30363d;border-radius:8px;padding:14px;cursor:pointer;display:flex;gap:12px;align-items:center;font-size:0.9rem;" onmouseover="this.style.borderColor='#58a6ff'" onmouseout="this.style.borderColor='#30363d'">
+        <div style="width:28px;height:28px;border-radius:6px;background:#30363d;display:flex;align-items:center;justify-content:center;font-weight:700;flex-shrink:0;">2</div>
+        מזמין קטר עזר — מדווח למוקד ומבקש חילוץ
+      </div>
+    </div>`;
+}
+
+function ansQ2(correct){
+  const els=document.getElementById('ob').querySelectorAll('[onclick]');
+  els.forEach(el=>{ el.style.cursor='default'; el.onmouseover=null; el.onmouseout=null; });
+  if(correct){
+    S.scores.safety=Math.min(100,S.scores.safety+10);
+    setTimeout(()=>{
+      ob().innerHTML+=`<div style="background:rgba(63,185,80,0.1);border:1px solid #3fb950;border-radius:8px;padding:12px;color:#3fb950;font-size:0.88rem;">
+        ✅ <strong>נכון!</strong> תקלת הארקה בגנרטור ראשי = לא ניתן לתפעל. יש להזמין קטר עזר לחילוץ.<br>
+        <span style="color:#555;font-size:0.78rem;">נוהל חילוץ: דיווח למוקד → קטר עזר → צימוד → חילוץ.</span>
+      </div>
+      <button onclick="endGame()" style="background:#f0a500;color:#000;border:none;border-radius:8px;padding:11px;font-weight:700;cursor:pointer;font-size:0.95rem;">סיום ←</button>`;
+    },100);
+  } else {
+    S.scores.safety=Math.max(0,S.scores.safety-20);
+    setTimeout(()=>{
+      ob().innerHTML+=`<div style="background:rgba(248,81,73,0.1);border:1px solid #f85149;border-radius:8px;padding:12px;color:#f85149;font-size:0.88rem;">
+        ❌ <strong>שגוי ומסוכן!</strong> ניסיון תפעול עם תקלת הארקה עלול לגרום לנזק חמור לציוד ולסכן חיים.
+      </div>
+      <button onclick="endGame()" style="background:#f85149;color:#fff;border:none;border-radius:8px;padding:11px;font-weight:700;cursor:pointer;font-size:0.95rem;">המשך ←</button>`;
+    },100);
+  }
+}
+
+// ── שלב 1 → טופס ר"י 213 ────────────────────
+function endGame(){ showForm213(); }  // called from ansQ2 buttons
+
+function showForm213(){
+  S.phase='trivia';
+  ov().style.display='flex';
+  ob().innerHTML=`
+    <div style="display:flex;align-items:center;gap:10px;">
+      <span style="background:#1a6bb5;color:#fff;border-radius:6px;padding:3px 10px;font-weight:700;font-size:0.75rem;">טופס</span>
+      <span style="color:#58a6ff;font-weight:700;">ר"י 213 — פקודת מעבר ועיתוק</span>
+    </div>
+    <div style="background:#fff;color:#111;border:2px solid #333;border-radius:6px;padding:8px;font-family:'Arial',sans-serif;font-size:0.7rem;direction:rtl;line-height:1.5;">
+      <div style="text-align:center;font-weight:700;color:#c00;border-bottom:1px solid #999;padding-bottom:4px;margin-bottom:6px;font-size:0.78rem;">ר"י 213 — פקודת מעבר על פני סימנור ראשי / עיתוק הנמצא במצב "סכנה"</div>
+      <div style="border:1px solid #bbb;margin-bottom:3px;padding:3px 6px;display:flex;gap:8px;">
+        <span style="font-weight:700;min-width:14px;">1</span>
+        <span>פקודת מעבר על פני סימנור ראשי / עיתוק הנמצא במצב "סכנה" — הנהג רשאי לעבור על פני סימנור...</span>
+      </div>
+      <div style="border:1px solid #bbb;margin-bottom:3px;padding:3px 6px;display:flex;gap:8px;">
+        <span style="font-weight:700;min-width:14px;">2</span>
+        <span>פקודת זהירות — בקו/תחנה/מסילה. קיימות הגבלות מהירות. עובדים על המסילה...</span>
+      </div>
+      <div style="border:1px solid #bbb;margin-bottom:3px;padding:3px 6px;display:flex;gap:8px;">
+        <span style="font-weight:700;min-width:14px;">3</span>
+        <span>ביטול קטע מחולק — קטע מחולק בין תחנת _____ לתחנת _____. מנותל בואת.</span>
+      </div>
+      <div id="form4" style="border:2px solid #bbb;margin-bottom:3px;padding:3px 6px;display:flex;gap:8px;background:#f0f8ff;">
+        <span style="font-weight:700;min-width:14px;">4</span>
+        <div>
+          <div style="font-weight:700;">בקשת קטר לרכבת משותקת</div>
+          <div style="display:grid;grid-template-columns:repeat(5,1fr);gap:2px;margin-top:2px;font-size:0.65rem;">
+            <div style="border:1px solid #999;padding:2px;text-align:center;">מס' קטר/תא</div>
+            <div style="border:1px solid #999;padding:2px;text-align:center;">מיקום נוכחי</div>
+            <div style="border:1px solid #999;padding:2px;text-align:center;">מס' קרון</div>
+            <div style="border:1px solid #999;padding:2px;text-align:center;">מס' מירס</div>
+            <div style="border:1px solid #999;padding:2px;text-align:center;">מס' אישור</div>
+          </div>
+          <div style="margin-top:3px;font-size:0.65rem;">הצהרת נהג הרכבת: "הנני מצהיר בזה כי לא אנע את הרכבות עד בוא העזרה"</div>
+        </div>
+      </div>
+      <div style="border:1px solid #bbb;padding:3px 6px;display:flex;gap:8px;">
+        <span style="font-weight:700;min-width:14px;">5</span>
+        <span>פקודת זהירות אחרות:</span>
+      </div>
+    </div>
+    <div style="color:#e6edf3;font-size:0.95rem;font-weight:600;">איזה סעיפים ממלאים בעת קריאת קטר עזר?</div>
+    <div style="display:flex;flex-direction:column;gap:8px;">
+      ${[['סעיף 2',false],['סעיף 3',false],['סעיף 5',false],['סעיף 4',true]].map((o,i)=>`
+        <div onclick="ansForm213(${i},${o[1]})" style="background:#21262d;border:2px solid #30363d;border-radius:8px;padding:11px 14px;cursor:pointer;display:flex;gap:10px;align-items:center;font-size:0.9rem;" onmouseover="this.style.borderColor='#58a6ff'" onmouseout="this.style.borderColor='#30363d'">
+          <div style="width:26px;height:26px;border-radius:6px;background:#30363d;display:flex;align-items:center;justify-content:center;font-weight:700;flex-shrink:0;">${i+1}</div>${o[0]}
+        </div>`).join('')}
+    </div>`;
+}
+
+let _form213Wrong=-1;
+function showForm213(){
+  _form213Wrong=-1;
+  S.phase='trivia';
+  ov().style.display='flex';
+  const opts=[['סעיף 2',false],['סעיף 3',false],['סעיף 5',false],['סעיף 4',true]];
+  ob().innerHTML=`
+    <div style="display:flex;align-items:center;gap:10px;">
+      <span style="background:#1a6bb5;color:#fff;border-radius:6px;padding:3px 10px;font-weight:700;font-size:0.75rem;">טופס</span>
+      <span style="color:#58a6ff;font-weight:700;">ר"י 213 — פקודת מעבר ועיתוק</span>
+    </div>
+    <div style="background:#fff;color:#111;border:2px solid #333;border-radius:6px;padding:8px;font-family:'Arial',sans-serif;font-size:0.7rem;direction:rtl;line-height:1.5;">
+      <div style="text-align:center;font-weight:700;color:#c00;border-bottom:1px solid #999;padding-bottom:4px;margin-bottom:6px;font-size:0.78rem;">ר"י 213 — פקודת מעבר על פני סימנור ראשי / עיתוק הנמצא במצב "סכנה"</div>
+      ${[
+        ['1','פקודת מעבר על פני סימנור ראשי / עיתוק הנמצא במצב "סכנה" — הנהג רשאי לעבור...'],
+        ['2','פקודת זהירות — בקו/תחנה/מסילה. קיימות הגבלות מהירות. עובדים על המסילה...'],
+        ['3','ביטול קטע מחולק — קטע מחולק בין תחנת _____ לתחנת _____. מנותל בואת.'],
+      ].map(([n,t])=>`<div style="border:1px solid #bbb;margin-bottom:3px;padding:3px 6px;display:flex;gap:8px;"><span style="font-weight:700;min-width:14px;">${n}</span><span>${t}</span></div>`).join('')}
+      <div id="form4" style="border:2px solid #bbb;margin-bottom:3px;padding:3px 6px;display:flex;gap:8px;background:#f0f8ff;">
+        <span style="font-weight:700;min-width:14px;">4</span>
+        <div><div style="font-weight:700;">בקשת קטר לרכבת משותקת</div>
+          <div style="display:grid;grid-template-columns:repeat(5,1fr);gap:2px;margin-top:2px;font-size:0.65rem;">
+            ${['מס\' קטר/תא','מיקום נוכחי','מס\' קרון','מס\' מירס','מס\' אישור'].map(h=>`<div style="border:1px solid #999;padding:2px;text-align:center;">${h}</div>`).join('')}
+          </div>
+        </div>
+      </div>
+      <div style="border:1px solid #bbb;padding:3px 6px;display:flex;gap:8px;"><span style="font-weight:700;min-width:14px;">5</span><span>פקודת זהירות אחרות:</span></div>
+    </div>
+    <div style="color:#e6edf3;font-size:0.95rem;font-weight:600;">איזה סעיפים ממלאים בעת קריאת קטר עזר?</div>
+    <div style="background:rgba(248,81,73,0.1);border:1px solid #f85149;border-radius:8px;padding:10px;color:#f85149;font-size:0.84rem;display:none;" id="form213Err">❌ שגוי — נסה שוב.</div>
+    <div style="display:flex;flex-direction:column;gap:8px;">
+      ${opts.map((o,i)=>`
+        <div id="form213Opt${i}" onclick="ansForm213(${i},${o[1]})"
+          style="background:#21262d;border:2px solid #30363d;border-radius:8px;padding:11px 14px;cursor:pointer;display:flex;gap:10px;align-items:center;font-size:0.9rem;"
+          onmouseover="if(_form213Wrong!==${i})this.style.borderColor='#58a6ff'"
+          onmouseout="if(_form213Wrong!==${i})this.style.borderColor='#30363d'">
+          <div style="width:26px;height:26px;border-radius:6px;background:#30363d;display:flex;align-items:center;justify-content:center;font-weight:700;flex-shrink:0;">${i+1}</div>${o[0]}
+        </div>`).join('')}
+    </div>`;
+}
+
+function ansForm213(i,correct){
+  if(correct){
+    [0,1,2,3].forEach(j=>{const el=document.getElementById('form213Opt'+j);el.onclick=null;el.onmouseover=null;el.onmouseout=null;});
+    document.getElementById('form213Opt'+i).style.borderColor='#3fb950';
+    document.getElementById('form213Opt'+i).style.background='rgba(63,185,80,0.12)';
+    document.getElementById('form4').style.border='3px solid #3fb950';
+    document.getElementById('form4').style.background='rgba(63,185,80,0.08)';
+    document.getElementById('form213Err').style.display='none';
+    S.scores.safety=Math.min(100,S.scores.safety+5);
+    setTimeout(showRescueApproach,600);
+  } else {
+    if(_form213Wrong===i){
+      document.getElementById('form213Opt'+i).style.borderColor='#30363d';
+      document.getElementById('form213Opt'+i).style.background='#21262d';
+      document.getElementById('form213Err').style.display='none';
+      _form213Wrong=-1; return;
+    }
+    if(_form213Wrong>=0){
+      document.getElementById('form213Opt'+_form213Wrong).style.borderColor='#30363d';
+      document.getElementById('form213Opt'+_form213Wrong).style.background='#21262d';
+    }
+    _form213Wrong=i;
+    document.getElementById('form213Opt'+i).style.borderColor='#f85149';
+    document.getElementById('form213Opt'+i).style.background='rgba(248,81,73,0.1)';
+    document.getElementById('form213Err').style.display='block';
+    S.scores.safety=Math.max(0,S.scores.safety-8);
+  }
+}
+
+// ── שלב 2 — קטר עזר מתקרב ───────────────────
+let _rescWrong=-1;
+function showRescueApproach(){
+  _rescWrong=-1;
+  ov().style.display='flex';
+  const opts=[['עד לרכבת המשותקת',false],['סע עם טופס ר"י 213 מהתחלה',false],['עד התחנה הסמוכה',true]];
+  ob().innerHTML=`
+    <div style="background:rgba(88,166,255,0.12);border:1px solid #58a6ff;border-radius:8px;padding:10px 14px;color:#58a6ff;font-size:0.9rem;font-weight:700;text-align:center;">
+      ⚠ וודא שהקטר מסוגל למשוך את משקל הרכבת
+    </div>
+    <div style="background:#0d1117;border-radius:10px;padding:12px;overflow:hidden;position:relative;height:76px;">
+      <div style="font-size:0.72rem;color:#555;margin-bottom:4px;text-align:center;">קטר העזר מתקרב...</div>
+      <div style="position:absolute;right:-90px;bottom:8px;font-size:52px;animation:rescApproach 2.8s ease-in-out forwards;">🚂</div>
+    </div>
+    <style>@keyframes rescApproach{0%{right:-90px}100%{right:20px}}</style>
+    <div style="color:#e6edf3;font-size:0.95rem;font-weight:600;">עד לאן תיסע עם ויזה?</div>
+    <div style="background:rgba(248,81,73,0.1);border:1px solid #f85149;border-radius:8px;padding:10px;color:#f85149;font-size:0.84rem;display:none;" id="rescErr">❌ שגוי — נסה שוב.</div>
+    <div style="display:flex;flex-direction:column;gap:8px;">
+      ${opts.map((o,i)=>`
+        <div id="rescOpt${i}" onclick="ansRescue(${i},${o[1]})"
+          style="background:#21262d;border:2px solid #30363d;border-radius:8px;padding:11px 14px;cursor:pointer;display:flex;gap:10px;align-items:center;font-size:0.88rem;"
+          onmouseover="if(_rescWrong!==${i})this.style.borderColor='#58a6ff'"
+          onmouseout="if(_rescWrong!==${i})this.style.borderColor='#30363d'">
+          <div style="width:26px;height:26px;border-radius:6px;background:#30363d;display:flex;align-items:center;justify-content:center;font-weight:700;flex-shrink:0;">${i+1}</div>${o[0]}
+        </div>`).join('')}
+    </div>`;
+}
+
+function ansRescue(i,correct){
+  if(correct){
+    // lock all, show success
+    [0,1,2].forEach(j=>{const el=document.getElementById('rescOpt'+j);el.onclick=null;el.onmouseover=null;el.onmouseout=null;});
+    document.getElementById('rescOpt'+i).style.borderColor='#3fb950';
+    document.getElementById('rescOpt'+i).style.background='rgba(63,185,80,0.12)';
+    document.getElementById('rescErr').style.display='none';
+    S.scores.safety=Math.min(100,S.scores.safety+10);
+    ob().innerHTML+=`<div style="background:rgba(63,185,80,0.1);border:1px solid #3fb950;border-radius:8px;padding:12px;color:#3fb950;font-size:0.88rem;">
+      ✅ <strong>נכון מאוד!</strong> נוהגים במהירות של עד 80 קמ"ש עם ויזה עד לתחנה הסמוכה ושם עוצרים.
+    </div>
+    <button onclick="startRescueDrive()" style="background:#3fb950;color:#000;border:none;border-radius:8px;padding:11px;font-weight:700;cursor:pointer;font-size:0.95rem;">🚂 נהג לתחנה! ←</button>`;
+  } else {
+    if(_rescWrong===i){
+      // deselect → hide error
+      document.getElementById('rescOpt'+i).style.borderColor='#30363d';
+      document.getElementById('rescOpt'+i).style.background='#21262d';
+      document.getElementById('rescErr').style.display='none';
+      _rescWrong=-1; return;
+    }
+    // clear previous wrong
+    if(_rescWrong>=0){
+      document.getElementById('rescOpt'+_rescWrong).style.borderColor='#30363d';
+      document.getElementById('rescOpt'+_rescWrong).style.background='#21262d';
+    }
+    _rescWrong=i;
+    document.getElementById('rescOpt'+i).style.borderColor='#f85149';
+    document.getElementById('rescOpt'+i).style.background='rgba(248,81,73,0.1)';
+    document.getElementById('rescErr').style.display='block';
+    S.scores.safety=Math.max(0,S.scores.safety-8);
+  }
+}
+
+function startRescueDrive(){
+  ov().style.display='none';
+  S.phase='rescue';
+  S.pos=0; S.vel=0; S.notch=0;
+  S.airTarget=5.0; S.airP=5.0;
+  S.indBrake=false; S.autoCutoff=false; S.autobrake=false;
+  S.spdLimit=80; S.rescueDone=false; S.safetyMsg='';
+  S.rescueBanner=3.5; // show "יאללה יוצאים לדרך!" for 3.5 seconds
+}
+
+function showPhaseMenu(){
+  ov().style.display='flex';
+  ob().innerHTML=`
+    <div style="color:#58a6ff;font-weight:700;font-size:1.05rem;text-align:center;">בחר שלב להתחלה</div>
+    <div style="display:flex;flex-direction:column;gap:10px;margin-top:4px;">
+      <button onclick="jumpPhase(1)" style="background:#21262d;border:2px solid #30363d;border-radius:8px;padding:12px 16px;cursor:pointer;color:#e6edf3;font-size:0.95rem;font-weight:600;text-align:right;">🚂 שלב 1 — נהיגה עד לתקלה</button>
+      <button onclick="jumpPhase(2)" style="background:#21262d;border:2px solid #30363d;border-radius:8px;padding:12px 16px;cursor:pointer;color:#e6edf3;font-size:0.95rem;font-weight:600;text-align:right;">🔧 שלב 2 — נסיעת קטר עזר</button>
+      <button onclick="jumpPhase(3)" style="background:#21262d;border:2px solid #30363d;border-radius:8px;padding:12px 16px;cursor:pointer;color:#e6edf3;font-size:0.95rem;font-weight:600;text-align:right;">📋 שלב 3 — מילוי טפסים</button>
+      <button onclick="jumpPhase(4)" style="background:#21262d;border:2px solid #30363d;border-radius:8px;padding:12px 16px;cursor:pointer;color:#e6edf3;font-size:0.95rem;font-weight:600;text-align:right;">🔗 שלב 4 — נסיעה לרכבת המשותקת</button>
+      <button onclick="jumpPhase(5)" style="background:#21262d;border:2px solid #30363d;border-radius:8px;padding:12px 16px;cursor:pointer;color:#e6edf3;font-size:0.95rem;font-weight:600;text-align:right;">🚂 שלב 5 — חילוץ הרכבת</button>
+      <button onclick="ov().style.display='none'" style="background:transparent;border:1px solid #30363d;border-radius:8px;padding:8px;cursor:pointer;color:#888;font-size:0.85rem;">ביטול</button>
+    </div>`;
+}
+
+function jumpPhase(n){
+  TRIGS.forEach(t=>t.done=false);
+  S=mkState();
+  ov().style.display='none';
+  if(n===1){
+    // Start from beginning — just reset
+  } else if(n===2){
+    // Skip trivia, go straight to rescue drive
+    TRIGS.forEach(t=>t.done=true);
+    S.faultOn=true;
+    startRescueDrive();
+  } else if(n===3){
+    TRIGS.forEach(t=>t.done=true);
+    S.phase='rescue'; S.rescueDone=true;
+    showPhase3Form();
+  } else if(n===4){
+    TRIGS.forEach(t=>t.done=true);
+    startPhase4();
+  } else if(n===5){
+    TRIGS.forEach(t=>t.done=true);
+    startPhase5();
+  }
+}
+
+// ── שלב 3 — מילוי טפסים קטר עזר ────────────────
+// multi-select: both correct options (index 2 AND 3) must be chosen
+let _p3Sel=new Set(); // currently selected correct options
+let _p3Wrong=-1;
+function showPhase3Form(){
+  _p3Sel=new Set(); _p3Wrong=-1;
+  S.phase='trivia';
+  ov().style.display='flex';
+  const opts=[
+    {t:'סעיף 1 בלבד',ok:false},
+    {t:'סעיף 1 + 2 + 5',ok:false},
+    {t:'סעיף 1 + 2 + 3 + 5',ok:true},
+    {t:'סימנור אזהרה + 2 + 3 + 5',ok:true},
+  ];
+  ob().innerHTML=`
+    <div style="display:flex;align-items:center;gap:10px;">
+      <span style="background:#1a6bb5;color:#fff;border-radius:6px;padding:3px 10px;font-weight:700;font-size:0.75rem;">שלב 3</span>
+      <span style="color:#58a6ff;font-weight:700;">מילוי טפסים — קטר עזר</span>
+    </div>
+    <div style="background:#fff;color:#111;border:2px solid #333;border-radius:6px;padding:8px;font-family:'Arial',sans-serif;font-size:0.7rem;direction:rtl;line-height:1.5;">
+      <div style="text-align:center;font-weight:700;color:#c00;border-bottom:1px solid #999;padding-bottom:4px;margin-bottom:5px;">ר"י 213 — פקודת מעבר ועיתוק</div>
+      ${[['1','פקודת מעבר / עיתוק הנמצא במצב "סכנה"'],['2','פקודת זהירות — הגבלות מהירות'],['3','ביטול קטע מחולק'],['4','בקשת קטר לרכבת משותקת'],['5','פקודת זהירות אחרות']].map(([n,t])=>
+        `<div style="border:1px solid #bbb;margin-bottom:2px;padding:2px 6px;display:flex;gap:8px;${n==='4'?'background:#fffbe8;':''}"><span style="font-weight:700;min-width:14px;">${n}</span><span>${t}</span></div>`).join('')}
+    </div>
+    <div style="color:#e6edf3;font-size:0.95rem;font-weight:600;">אילו סעיפים ממלאים בטופס לפני כניסה לכיוון הרכבת המשותקת? <span style="color:#aaa;font-size:0.8rem;font-weight:400;">(בחר את כל התשובות הנכונות)</span></div>
+    <div style="background:rgba(248,81,73,0.1);border:1px solid #f85149;border-radius:8px;padding:10px;color:#f85149;font-size:0.84rem;display:none;" id="p3Err">❌ שגוי — נסה שוב.</div>
+    <div style="display:flex;flex-direction:column;gap:8px;">
+      ${opts.map((o,i)=>`
+        <div id="p3Opt${i}" onclick="ansPhase3(${i},${o.ok})"
+          style="background:#21262d;border:2px solid #30363d;border-radius:8px;padding:11px 14px;cursor:pointer;display:flex;gap:10px;align-items:center;font-size:0.88rem;"
+          onmouseover="this.style.borderColor='#58a6ff'"
+          onmouseout="p3HoverOut(${i})">
+          <div id="p3Chk${i}" style="width:26px;height:26px;border-radius:6px;background:#30363d;display:flex;align-items:center;justify-content:center;font-weight:700;flex-shrink:0;">${i+1}</div>${o.t}
+        </div>`).join('')}
+    </div>`;
+}
+
+function p3HoverOut(i){
+  const el=document.getElementById('p3Opt'+i);
+  if(!el) return;
+  if(_p3Sel.has(i)) el.style.borderColor='#3fb950';
+  else if(_p3Wrong===i) el.style.borderColor='#f85149';
+  else el.style.borderColor='#30363d';
+}
+
+function ansPhase3(i,correct){
+  const el=document.getElementById('p3Opt'+i);
+  const chk=document.getElementById('p3Chk'+i);
+  if(correct){
+    // toggle selection
+    if(_p3Sel.has(i)){
+      _p3Sel.delete(i);
+      el.style.borderColor='#30363d'; el.style.background='#21262d';
+      chk.textContent=i+1; chk.style.background='#30363d'; chk.style.color='';
+    } else {
+      _p3Sel.add(i);
+      el.style.borderColor='#3fb950'; el.style.background='rgba(63,185,80,0.12)';
+      chk.textContent='✓'; chk.style.background='rgba(63,185,80,0.3)'; chk.style.color='#3fb950';
+      document.getElementById('p3Err').style.display='none';
+      // check if both correct options are selected
+      if(_p3Sel.size===2){
+        S.scores.safety=Math.min(100,S.scores.safety+10);
+        // lock all buttons
+        [0,1,2,3].forEach(j=>{const e2=document.getElementById('p3Opt'+j);if(e2){e2.onclick=null;e2.onmouseover=null;e2.onmouseout=null;}});
+        ob().innerHTML=`
+          <div style="background:#fff;color:#111;border:2px solid #333;border-radius:6px;padding:8px;font-family:'Arial',sans-serif;font-size:0.7rem;direction:rtl;opacity:0.6;">
+            ${[['1','פקודת מעבר / עיתוק הנמצא'],['2','פקודת זהירות'],['3','ביטול קטע מחולק'],['4','בקשת קטר'],['5','פקודת זהירות אחרות']].map(([n,t])=>
+              `<div style="border:1px solid #bbb;margin-bottom:2px;padding:2px 5px;display:flex;gap:6px;${['1','2','3','5'].includes(n)?'background:#e8f5e9;':''}"><b style="min-width:12px;">${n}</b>${t}</div>`).join('')}
+          </div>
+          <div style="background:rgba(63,185,80,0.12);border:2px solid #3fb950;border-radius:10px;padding:14px;color:#e6edf3;font-size:0.88rem;line-height:1.7;">
+            ✅ <strong style="color:#3fb950;">יפה מאוד.</strong><br>
+            ניתן לצאת לכיוון הרכבת המשותקת באמצעות טופס ר"י 213 ולמלא את הסעיפים במידה ורלוונטיים באותה הסיטואציה.<br>
+            בסעיף 5 נרשום את פרטי הרכבת המשותקת ואת הק"מ בו היא נמצאת.<br><br>
+            <span style="color:#aaa;font-size:0.82rem;">אפשרות נוספת: לצאת באמצעות <strong>סימנור אזהרה</strong> במקום סעיף 1 + שאר הסעיפים הרלוונטיים.</span>
+          </div>
+          <button onclick="startPhase4()" style="background:#f0a500;color:#000;border:none;border-radius:8px;padding:11px;font-weight:700;cursor:pointer;font-size:0.95rem;">המשך — נסיעה לרכבת ←</button>`;
+      }
+    }
+  } else {
+    // wrong answer toggle
+    if(_p3Wrong===i){
+      el.style.borderColor='#30363d'; el.style.background='#21262d';
+      document.getElementById('p3Err').style.display='none';
+      _p3Wrong=-1; return;
+    }
+    if(_p3Wrong>=0){
+      const prev=document.getElementById('p3Opt'+_p3Wrong);
+      if(prev){prev.style.borderColor='#30363d';prev.style.background='#21262d';}
+    }
+    _p3Wrong=i;
+    el.style.borderColor='#f85149'; el.style.background='rgba(248,81,73,0.1)';
+    document.getElementById('p3Err').style.display='block';
+    S.scores.safety=Math.max(0,S.scores.safety-8);
+  }
+}
+
+function triggerCollision(msg){
+  if(S.collision>0) return;
+  const resumeStage = S.pos<800?'approach': S.pos<1470?'slow':'coupling';
+  S.colRestart={pos: S.pos, stage: resumeStage};
+  S.collision=3.0; S.colMsg=msg;
+  S.vel=0; S.notch=0; S.airTarget=0;
+  S.scores.safety=Math.max(0,S.scores.safety-20);
+  // reset crossing wait so player can retry the 20s stop
+  if (!S.crossingDone) S.crossingWait=-1;
+}
+
+function startPhase4(){
+  ov().style.display='none';
+  S.phase='phase4'; S.p4stage='approach';
+  S.pos=0; S.vel=0; S.notch=0;
+  S.airTarget=5.0; S.airP=5.0;
+  S.indBrake=false; S.autoCutoff=false; S.autobrake=false;
+  S.spdLimit=60; S.safetyMsg='';
+  S.collision=0; S.colMsg=''; S.colRestart=null;
+  S.rescueBanner=3.5;
+}
+
+function showCoupledSuccess(){
+  S.phase='trivia';
+  ov().style.display='flex';
+  ob().innerHTML=`
+    <div style="text-align:center;">
+      <div style="font-size:2.8rem;margin-bottom:8px;">🚂🔗🚃</div>
+      <div style="color:#3fb950;font-weight:700;font-size:1.1rem;margin-bottom:6px;">החיבור הושלם בהצלחה!</div>
+      <div style="color:#aaa;font-size:0.88rem;line-height:1.6;">הקטר חובר לרכבת המשותקת.</div>
+    </div>
+    <button onclick="showPhase5Trivia()" style="background:#f0a500;color:#000;border:none;border-radius:8px;padding:11px;font-weight:700;cursor:pointer;font-size:0.95rem;margin-top:8px;">המשך — שלב חילוץ ←</button>`;
+}
+
+// ── Phase 5 — speed trivia before rescue drive ────
+let _p5Wrong=-1;
+function showPhase5Trivia(){
+  _p5Wrong=-1;
+  ob().innerHTML=`
+    <div style="display:flex;align-items:center;gap:10px;">
+      <span style="background:#3fb950;color:#000;border-radius:6px;padding:3px 10px;font-weight:700;font-size:0.75rem;">שלב 5</span>
+      <span style="color:#58a6ff;font-weight:700;">חילוץ הרכבת</span>
+    </div>
+    <div style="color:#e6edf3;font-size:0.98rem;font-weight:600;line-height:1.6;">
+      הקטר מחובר לרכבת המשותקת ומוכן לצאת לדרך.<br>
+      <span style="color:#aaa;font-size:0.88rem;">באיזה מהירות מקסימלית נוסעים כעת?</span>
+    </div>
+    <div style="background:rgba(248,81,73,0.1);border:1px solid #f85149;border-radius:8px;padding:10px;color:#f85149;font-size:0.84rem;display:none;" id="p5Err">❌ שגוי — נסה שוב.</div>
+    <div style="display:flex;flex-direction:column;gap:8px;">
+      ${[['60 קמ"ש',false],['10 קמ"ש',false],['80 קמ"ש',true],['לפי מה שהאתת יגיד',false]].map(([t,ok],i)=>`
+        <div id="p5Opt${i}" onclick="ansPhase5(${i},${ok})"
+          style="background:#21262d;border:2px solid #30363d;border-radius:8px;padding:11px 14px;cursor:pointer;display:flex;gap:10px;align-items:center;font-size:0.92rem;"
+          onmouseover="if(_p5Wrong!==${i})this.style.borderColor='#58a6ff'"
+          onmouseout="if(_p5Wrong!==${i})this.style.borderColor='#30363d'">
+          <div style="width:26px;height:26px;border-radius:6px;background:#30363d;display:flex;align-items:center;justify-content:center;font-weight:700;flex-shrink:0;">${i+1}</div>${t}
+        </div>`).join('')}
+    </div>`;
+}
+
+function ansPhase5(i,correct){
+  if(correct){
+    [0,1,2,3].forEach(j=>{const e=document.getElementById('p5Opt'+j);if(e){e.onclick=null;e.onmouseover=null;e.onmouseout=null;}});
+    document.getElementById('p5Opt'+i).style.borderColor='#3fb950';
+    document.getElementById('p5Opt'+i).style.background='rgba(63,185,80,0.12)';
+    document.getElementById('p5Err').style.display='none';
+    ob().innerHTML=`
+      <div style="text-align:center;">
+        <div style="font-size:2.2rem;margin-bottom:8px;">✅</div>
+        <div style="color:#3fb950;font-weight:700;font-size:1rem;margin-bottom:6px;">נכון! 80 קמ"ש</div>
+        <div style="color:#aaa;font-size:0.88rem;line-height:1.7;">מקבלים מהאתת אישור נסיעה וזזים.</div>
+      </div>
+      <button onclick="startPhase5()" style="background:#f0a500;color:#000;border:none;border-radius:8px;padding:11px;font-weight:700;cursor:pointer;font-size:0.95rem;margin-top:8px;">יוצאים לדרך ←</button>`;
+  } else {
+    if(_p5Wrong===i){
+      document.getElementById('p5Opt'+i).style.borderColor='#30363d';
+      document.getElementById('p5Opt'+i).style.background='#21262d';
+      document.getElementById('p5Err').style.display='none';
+      _p5Wrong=-1; return;
+    }
+    if(_p5Wrong>=0){
+      const prev=document.getElementById('p5Opt'+_p5Wrong);
+      if(prev){prev.style.borderColor='#30363d';prev.style.background='#21262d';}
+    }
+    _p5Wrong=i;
+    document.getElementById('p5Opt'+i).style.borderColor='#f85149';
+    document.getElementById('p5Opt'+i).style.background='rgba(248,81,73,0.1)';
+    document.getElementById('p5Err').style.display='block';
+    S.scores.safety=Math.max(0,S.scores.safety-8);
+  }
+}
+
+function startPhase5(){
+  ov().style.display='none';
+  S.phase='phase5';
+  S.pos=0; S.vel=0; S.notch=0;
+  S.airTarget=5.0; S.airP=5.0;
+  S.indBrake=false; S.autoCutoff=false; S.autobrake=false;
+  S.spdLimit=80; S.safetyMsg='';
+  S.collision=0; S.colMsg=''; S.colRestart=null;
+  S.p5crossingWait=-1; S.p5crossingDone=false;
+  S.rescueBanner=3.5;
+}
+
+function triggerCollision5(msg){
+  if(S.collision>0) return;
+  // restart 30m before the crossing zone so player can retry without re-triggering
+  S.colRestart={pos: Math.min(S.pos, 415)};
+  S.collision=3.0; S.colMsg=msg;
+  S.vel=0; S.notch=0; S.airTarget=0;
+  S.scores.safety=Math.max(0,S.scores.safety-20);
+  if(!S.p5crossingDone) S.p5crossingWait=-1;
+}
+
+function showFinalSuccess(){
+  ov().style.display='flex';
+  const avg=Math.round((S.scores.comply+S.scores.safety)/2);
+  const gr=avg>=85?'A':avg>=70?'B':avg>=55?'C':'D';
+  const gc={A:'#3fb950',B:'#58a6ff',C:'#f0a500',D:'#f85149'}[gr];
+  ob().innerHTML=`
+    <div style="text-align:center;">
+      <div style="font-size:3rem;margin-bottom:6px;">🎉</div>
+      <div style="color:#3fb950;font-weight:700;font-size:1.15rem;margin-bottom:8px;">יפה מאוד, חילצת את הרכבת בהצלחה!!</div>
+      <div style="font-size:3.8rem;font-weight:900;color:${gc};line-height:1.1;">${gr}</div>
+      <div style="color:#666;font-size:0.9rem;margin-top:4px;">${avg}%</div>
+    </div>
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;">
+      <div style="background:#0d1117;border:1px solid #21262d;border-radius:8px;padding:14px;text-align:center;"><div style="font-size:1.6rem;font-weight:700;color:#58a6ff;">${Math.round(S.scores.comply)}%</div><div style="font-size:0.75rem;color:#555;margin-top:4px;">🚦 ציות</div></div>
+      <div style="background:#0d1117;border:1px solid #21262d;border-radius:8px;padding:14px;text-align:center;"><div style="font-size:1.6rem;font-weight:700;color:#3fb950;">${Math.round(S.scores.safety)}%</div><div style="font-size:0.75rem;color:#555;margin-top:4px;">🛡️ בטיחות</div></div>
+    </div>
+    <button onclick="restart()" style="background:#f0a500;color:#000;border:none;border-radius:8px;padding:11px;font-weight:700;cursor:pointer;font-size:0.95rem;">🔄 שחק שוב</button>`;
+}
+
+function finalEndGame(){
+  S.phase='end';
+  const avg=Math.round((S.scores.comply+S.scores.safety)/2);
+  const gr=avg>=85?'A':avg>=70?'B':avg>=55?'C':'D';
+  const gc={A:'#3fb950',B:'#58a6ff',C:'#f0a500',D:'#f85149'}[gr];
+  ov().style.display='flex';
+  ob().innerHTML=`
+    <div style="text-align:center;padding:8px 0;">
+      <div style="color:#f0a500;font-weight:700;font-size:1rem;margin-bottom:8px;">🏁 סיום — נוהל חילוץ</div>
+      <div style="font-size:4.5rem;font-weight:900;color:${gc};line-height:1.1;">${gr}</div>
+      <div style="color:#666;font-size:0.9rem;margin-top:4px;">${avg}%</div>
+    </div>
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;">
+      <div style="background:#0d1117;border:1px solid #21262d;border-radius:8px;padding:14px;text-align:center;"><div style="font-size:1.6rem;font-weight:700;color:#58a6ff;">${Math.round(S.scores.comply)}%</div><div style="font-size:0.75rem;color:#555;margin-top:4px;">🚦 ציות</div></div>
+      <div style="background:#0d1117;border:1px solid #21262d;border-radius:8px;padding:14px;text-align:center;"><div style="font-size:1.6rem;font-weight:700;color:#3fb950;">${Math.round(S.scores.safety)}%</div><div style="font-size:0.75rem;color:#555;margin-top:4px;">🛡️ בטיחות</div></div>
+    </div>
+    <button onclick="restart()" style="background:#f0a500;color:#000;border:none;border-radius:8px;padding:11px;font-weight:700;cursor:pointer;font-size:0.95rem;">🔄 שחק שוב</button>`;
+}
+function restart(){TRIGS.forEach(t=>t.done=false);S=mkState();document.getElementById('ov').style.display='none';}
+
+// ══════════════════════════════════════════════════
+//  UTIL
+// ══════════════════════════════════════════════════
+function rr(c,x,y,w,h,r){
+  c.beginPath(); c.moveTo(x+r,y); c.lineTo(x+w-r,y); c.quadraticCurveTo(x+w,y,x+w,y+r);
+  c.lineTo(x+w,y+h-r); c.quadraticCurveTo(x+w,y+h,x+w-r,y+h);
+  c.lineTo(x+r,y+h); c.quadraticCurveTo(x,y+h,x,y+h-r);
+  c.lineTo(x,y+r); c.quadraticCurveTo(x,y,x+r,y); c.closePath();
+}
+
+// ══════════════════════════════════════════════════
+//  INPUT
+// ══════════════════════════════════════════════════
+// ── Touch control functions ───────────────────────
+function e_notchUp(){ if(!S.autoCutoff) S.notch=Math.min(8,S.notch+1); }
+function e_notchDn(){ S.notch=Math.max(0,S.notch-1); }
+function e_brakeCharge(){ if(!S.autobrake) S.airTarget=Math.min(5.0,+(S.airTarget+0.3).toFixed(1)); }
+function e_brakeRelease(){ S.airTarget=Math.max(0,+(S.airTarget-0.3).toFixed(1)); }
+function e_emergency(){ S.airTarget=0; S.notch=0; }
+function e_indBrake(){
+  S.indBrake=!S.indBrake;
+  const b=document.getElementById('btn-ind');
+  if(b) b.style.background=S.indBrake?'#7a4400':'#3a2800';
+}
+
+document.addEventListener('keydown',e=>{
+  if(S.phase==='trivia'||S.phase==='end')return;
+  // Throttle: → / ←
+  if(e.key==='ArrowRight'){e.preventDefault(); if(S.phase==='phase5'){S.notch=Math.max(0,S.notch-1);} else if(!S.autoCutoff){S.notch=Math.min(8,S.notch+1);}}
+  if(e.key==='ArrowLeft') {e.preventDefault(); if(S.phase==='phase5'){if(!S.autoCutoff)S.notch=Math.min(8,S.notch+1);} else {S.notch=Math.max(0,S.notch-1);}}
+  // Train brake (brake pipe): ↑ charge +0.3 bar, ↓ reduce −0.3 bar
+  if(e.key==='ArrowUp'){e.preventDefault();
+    if(!S.autobrake) S.airTarget=Math.min(5.0,+(S.airTarget+0.3).toFixed(1));
+  }
+  if(e.key==='ArrowDown'){e.preventDefault();
+    S.airTarget=Math.max(0,+(S.airTarget-0.3).toFixed(1));
+  }
+  // Space: emergency — dump pipe to 0
+  if(e.key===' '){e.preventDefault();S.airTarget=0;S.notch=0;}
+  // Enter: independent loco brake toggle
+  if(e.key==='Enter'){e.preventDefault();S.indBrake=!S.indBrake;}
+});
+
+// ══════════════════════════════════════════════════
+//  LOOP
+// ══════════════════════════════════════════════════
+let last=null;
+function loop(ts){
+  if(!last)last=ts;
+  const dt=Math.min((ts-last)/1000,0.05);
+  last=ts;
+  step(dt);
+  cx.clearRect(0,0,CW,CH);
+  // phase5 goes LEFT: negate pos for parallax so background scrolls correctly
+  const _dispPos = S.phase==='phase5' ? -S.pos : S.pos;
+  drawSky();
+  drawClouds(_dispPos);
+  drawMountains(_dispPos);
+  drawBuildings(_dispPos);
+  drawTrees(_dispPos);
+  drawBushes();
+  drawGround();
+  drawFencePosts();
+  drawWorldObjects();
+  drawTrack();
+  drawSmoke();
+  drawTrain();
+  drawHUD();
+  drawDash();
+  // ── collision animation ──────────────────────
+  if(S.collision>0){
+    const t=S.collision;
+    const shake=t>2?8:t>1?4:2;
+    const ox=(Math.random()-0.5)*shake, oy=(Math.random()-0.5)*shake;
+    cx.save(); cx.translate(ox,oy);
+    // red flash overlay
+    const alpha=Math.min(0.75,t*0.3);
+    cx.fillStyle=`rgba(220,20,0,${alpha})`; cx.fillRect(0,0,CW,SCENE_H);
+    // explosion sparks at train nose
+    const _locoX=S.phase==='phase5'?P5TX:TX;
+    const ex=S.phase==='phase5'?(_locoX-190+ox):(_locoX+190+ox), ey=grdY(_locoX)+oy-30;
+    const sparks=[[0,-30],[20,-20],[30,-5],[20,15],[0,20],[-20,15],[-30,-5],[-20,-20]];
+    sparks.forEach(([sx2,sy2],i)=>{
+      const ang=Date.now()*0.01+i, r=18+Math.sin(ang)*8;
+      cx.fillStyle=i%2===0?'#ff8800':'#ffee00';
+      cx.beginPath(); cx.arc(ex+sx2*(t/3),ey+sy2*(t/3),r*(t/3),0,Math.PI*2); cx.fill();
+    });
+    cx.fillStyle='#fff';
+    cx.beginPath(); cx.arc(ex,ey,14*(t/3),0,Math.PI*2); cx.fill();
+    // message
+    cx.fillStyle='rgba(0,0,0,0.85)'; rr(cx,CW/2-220,SCENE_H/2-28,440,56,10); cx.fill();
+    cx.strokeStyle='#f85149'; cx.lineWidth=2; rr(cx,CW/2-220,SCENE_H/2-28,440,56,10); cx.stroke();
+    cx.fillStyle='#f85149'; cx.font='bold 18px Arial'; cx.textAlign='center';
+    cx.fillText(S.colMsg,CW/2,SCENE_H/2+8);
+    cx.fillStyle='#888'; cx.font='12px Arial';
+    cx.fillText('ממשיך מאותה נקודה...',CW/2,SCENE_H/2+26);
+    cx.restore();
+  }
+
+  if(S.rescueBanner>0){
+    const alpha=Math.min(1,S.rescueBanner)*Math.min(1,(S.rescueBanner<0.6?S.rescueBanner/0.6:1));
+    cx.save();
+    cx.globalAlpha=alpha;
+    cx.fillStyle='rgba(0,0,0,0.55)';
+    cx.fillRect(0,SCENE_H/2-46,CW,92);
+    cx.font='bold 38px Arial';
+    cx.textAlign='center';
+    cx.fillStyle='#f0a500';
+    cx.shadowColor='#f0a500'; cx.shadowBlur=22;
+    cx.fillText('יאללה יוצאים לדרך! 🚂',CW/2,SCENE_H/2+14);
+    cx.shadowBlur=0;
+    cx.restore();
+  }
+  const kmh=(S.vel*3.6).toFixed(1);
+  document.getElementById('st').textContent=
+    `${kmh} קמ"ש | מגבלה ${S.spdLimit} | נוצ' ${S.notch} | קו בלם ${S.airP.toFixed(2)} bar (יעד ${S.airTarget.toFixed(1)})${S.indBrake?' | 🟠 בלם עצמי':''}${S.autoCutoff?' | ⚡ ניתוק':''}${S.autobrake?' | 🔴 בלימה אוטו':''}`;
+  requestAnimationFrame(loop);
+}
+function showWelcomeScreen(){
+  ov().style.display='flex';
+  ob().innerHTML=`
+    <div style="text-align:center;max-width:620px;">
+      <div style="font-size:2rem;margin-bottom:10px;">🚂</div>
+      <div style="color:#58a6ff;font-weight:700;font-size:1.25rem;margin-bottom:6px;line-height:1.4;">ברוכים הבאים למשחק לימודי<br>בנושא רכבת משותקת וקטר עזר</div>
+      <div style="color:#8b949e;font-size:0.85rem;margin-bottom:18px;">סימולטור נהיגה לנהגי רכבת ישראל</div>
+
+      <div style="background:#161b22;border:1px solid #30363d;border-radius:10px;padding:14px 18px;margin-bottom:18px;text-align:right;">
+        <div style="color:#f0a500;font-weight:700;font-size:0.9rem;margin-bottom:10px;text-align:center;">🎮 פקדי משחק</div>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px 20px;font-size:0.82rem;">
+          <div><span style="background:#21262d;border:1px solid #444;border-radius:4px;padding:1px 7px;color:#58a6ff;font-family:monospace;">→</span> <span style="color:#ccc;">הגדלת נוצ׳ (האצה)</span></div>
+          <div><span style="background:#21262d;border:1px solid #444;border-radius:4px;padding:1px 7px;color:#58a6ff;font-family:monospace;">←</span> <span style="color:#ccc;">הפחתת נוצ׳ (האטה)</span></div>
+          <div><span style="background:#21262d;border:1px solid #444;border-radius:4px;padding:1px 7px;color:#3fb950;font-family:monospace;">↑</span> <span style="color:#ccc;">הגברת לחץ בלמים +0.3 bar</span></div>
+          <div><span style="background:#21262d;border:1px solid #444;border-radius:4px;padding:1px 7px;color:#3fb950;font-family:monospace;">↓</span> <span style="color:#ccc;">הפחתת לחץ בלמים −0.3 bar</span></div>
+          <div><span style="background:#21262d;border:1px solid #444;border-radius:4px;padding:1px 7px;color:#f85149;font-family:monospace;">Space</span> <span style="color:#ccc;">בלימת חירום — 0 bar</span></div>
+          <div><span style="background:#21262d;border:1px solid #444;border-radius:4px;padding:1px 7px;color:#f0a500;font-family:monospace;">Enter</span> <span style="color:#ccc;">בלם עצמי (ON/OFF)</span></div>
+        </div>
+      </div>
+
+      <div style="background:#161b22;border:1px solid #30363d;border-radius:10px;padding:12px 18px;margin-bottom:20px;text-align:right;">
+        <div style="color:#3fb950;font-weight:700;font-size:0.88rem;margin-bottom:8px;text-align:center;">📋 שלבי המשחק</div>
+        <div style="font-size:0.8rem;color:#8b949e;line-height:1.8;">
+          <div>🚂 <b style="color:#ccc;">שלב 1</b> — נהיגה רגילה עד לתקלה</div>
+          <div>🔧 <b style="color:#ccc;">שלב 2</b> — הגעה בקטר עזר לסימנור</div>
+          <div>📋 <b style="color:#ccc;">שלב 3</b> — מילוי טפסים ותיאום</div>
+          <div>🔗 <b style="color:#ccc;">שלב 4</b> — נסיעה לרכבת המשותקת וחיבור</div>
+          <div>🏁 <b style="color:#ccc;">שלב 5</b> — חילוץ הרכבת חזרה לתחנה</div>
+        </div>
+      </div>
+
+      <button onclick="ov().style.display='none'" style="background:#238636;color:#fff;border:none;border-radius:10px;padding:13px 48px;cursor:pointer;font-size:1.05rem;font-weight:700;letter-spacing:0.5px;">🚀 התחל</button>
+    </div>`;
+}
+
+requestAnimationFrame(loop);
+showWelcomeScreen();
+</script>
+</body>
+</html>
